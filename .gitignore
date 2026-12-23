@@ -1,3 +1,26 @@
-vendor/
+# Fetched by scripts/setup
+/vendor/
+
+# Builds. Without -o, `blood build` writes ./timbre
+/bin/
+/timbre
 .blood/
-bin/
+.blood-db*/
+target/
+*.o
+*.a
+*.so
+*.dylib
+*.dSYM/
+*.core
+
+# Local data and secrets
+*.db
+*.db-*
+.env
+.env.*
+
+# Left by other tools
+__pycache__/
+.DS_Store
+._*
