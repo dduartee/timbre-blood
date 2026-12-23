@@ -23,7 +23,7 @@ fn home_page(s: State, mut v: ui.View<Msg>) {
         v.row("pills", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             for (i, name) in [(0u64, "All"), (1u64, "Music"), (2u64, "Podcasts")] { pill(s, mut v, name, i == s.tab, .Tab(i)) }
             v.space()
-            if s.tab == 0 { tool_opener(s, mut v, "Customize", "sliders", "Customize feed", .HomeFeed) }
+            if s.tab == 0 { tool_opener(s, mut v, "Customize feed", "sliders", "", .HomeFeed) }
         }
         match s.tab {
             0 => home_all(s, mut v)
@@ -67,8 +67,10 @@ fn shelf(s: State, mut v: ui.View<Msg>, title: str, n: u64, of: Option<ShelfPref
     let (fits, most) = (view.fits.to_i64(), view.most.to_i64())
     v.col(title, ui.Box { gap: 10.0 }) { mut v =>
         v.row("head", ui.Box { h: .Fixed(28.0), gap: 4.0, align: .Center }) { mut v =>
-            if of is .Some(pref) && pref.pinned { icon(s, mut v, "pin", "pin", .Accent, 14.0) }
-            line(mut v, "title", title, s.strong(17.5))
+            v.row("name", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text("title", title, v.style(s.strong(17.5)))
+                if of is .Some(pref) && pref.pinned { icon(s, mut v, "pin", "pin", .Accent, 14.0) }
+            }
             for (label, glyph, by, on) in [("Previous", "arrow-left", 0 - fits, view.first > 0), ("Next", "arrow-right", fits, view.first < view.most)] {
                 v.row(label, ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), style: v.style(ui.Style { opacity: if on { 1.0 } else { 0.28 } }) }) { mut v =>
                     icon_button(s, mut v, label, glyph, .Secondary, 28.0, 14.0, .Step { name: title.clone(), by, most })

@@ -275,7 +275,7 @@ fn search_box(s: State, mut v: ui.View<Msg>, key: str, hint: str, value: str, he
         let up = ((height - 16.0) / 2.0).round()
         let style = v.style(ui.Style {
             pad: ui.Insets { left: 32.0, right: 30.0, top: up, bottom: up }, radius: s.theme.round, bg: .Some(p.surface), border_w: 1.0, border: .Some(p.track)
-            caret_ink: .Some(p.accent), font: ui.Font.sized(12.5, REGULAR), color: .Some(p.text)
+            caret_ink: .Some(p.accent), font: ui.Font.sized(12.5, REGULAR), color: .Some(if value.len() > 0 { p.text } else { p.secondary })
         })
         v.field("field", hint, value, ui.FieldSpec { h: .Fixed(height), style }) { move text => send(move text) }
         v.on_input { move e => typing(e) }

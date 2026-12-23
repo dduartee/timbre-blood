@@ -205,7 +205,7 @@ fn chrome(s: State, mut v: ui.View<Msg>) {
                 let style = v.style(ui.Style {
                     pad: ui.Insets { left: 38.0, right: 64.0, top: 9.0, bottom: 9.0 }, radius: p.corners(10.0, 18.0), border_w: 1.0
                     bg: .Some(p.surface), hover_bg: .Some(p.hover), border: .Some(if s.place is .Search && s.typing { p.accent } else { ui.Color.clear() })
-                    caret_ink: .Some(p.accent), font: ui.Font.sized(13.0, REGULAR), color: .Some(p.text)
+                    caret_ink: .Some(p.accent), font: ui.Font.sized(13.0, REGULAR), color: .Some(if s.query.len() > 0 { p.text } else { p.secondary })
                 })
                 v.field("field", "Search songs, artists, albums…", s.query, ui.FieldSpec { h: .Fixed(36.0), style }) { move text => .Query(move text) }
                 v.on_key(.Enter, ui.Mods {}, .SearchNow)
