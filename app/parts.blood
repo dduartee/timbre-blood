@@ -318,9 +318,10 @@ fn track_row(s: State, mut v: ui.View<Msg>, i: u64, track: Track, of: Rows, cols
     let chosen = cols.select && s.chosen.contains(track.uri)
     let playing = current && s.now.playing
     let style = v.style(ui.Style {
-        radius: s.theme.round, bg: .Some(if menu_open || chosen { p.hover } else { ui.Color.clear() }), hover_bg: .Some(p.hover), pressed_bg: .Some(p.pressed)
+        radius: s.theme.round, bg: .Some(if menu_open || chosen || s.is_marked(.Some(of), i, track) { p.hover } else { ui.Color.clear() }), hover_bg: .Some(p.hover), pressed_bg: .Some(p.pressed)
     })
     v.row_ix(i, ui.Box { h: .Fixed(ROW), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style }) { mut v =>
+        // What Enter does. The mouse goes to `row_press`.
         v.on_click(.PlayRow { of, at: i })
         let hot = v.hover_within(v.scope_id())
         if cols.number > 0.0 {
@@ -360,7 +361,7 @@ fn track_row(s: State, mut v: ui.View<Msg>, i: u64, track: Track, of: Rows, cols
             if cols.select { ring(s, mut v, chosen, s.chosen.len() > 0, .Choose(track.uri.clone())) }
         }
     }
-    v.on_input { move e => row_input(e, track, of, i, cols.turn) }
+    v.on_input { move e => row_press(e, of, i) ?? row_input(e, track, of, i, cols.turn) }
 }
 
 /// A circle to select a row with: faint until the row is hovered or something is selected.
@@ -380,6 +381,16 @@ fn ring(s: State, mut v: ui.View<Msg>, on: bool, shown: bool, move msg: Msg) {
 fn tick(s: State, mut v: ui.View<Msg>, key: str, side: f32) {
     v.row(key, icon_box(side, v.style(ui.Style { corners: .Circle, bg: .Some(s.theme.accent) }))) { mut v => icon(s, mut v, "icon", "check", .OnAccent, side * 0.6) }
 }
+
+/// What pressing row `i` of the list `of` does: it marks the row, and pressed twice plays it.
+fn row_press(e: ui.InputEvent, of: Rows, i: u64) -> Option<ui.Reply<Msg>> {
+    if twice(e) { return .Some(.Send(.PlayRow { of, at: i })) }
+    if e.kind is .Down { button, .. } && button is .Left { return .Some(.Send(.Mark { of: .Some(of), at: i, range: e.mods.shift, add: e.mods.cmd })) }
+    .None
+}
+
+/// Whether `e` is the second press of a double click.
+fn twice(e: ui.InputEvent) -> bool { if e.kind is .Down { button, clicks } { button is .Left && clicks == 2 } else { false } }
 
 /// Right-clicking a track opens its menu.
 fn track_input(e: ui.InputEvent, track: Track, from: Option<(Rows, u64)>, queued: Option<u64>) -> ui.Reply<Msg> {

@@ -232,6 +232,9 @@ pub enum Entry {
 @derive(Copy, Eq) pub enum Dragged { Queue, Section, Shelf, Playlist }
 @derive(Copy) pub struct Drag { of: Dragged, from: u64, to: u64, dy: f32, x: f32 = 0.0, y: f32 = 0.0 }
 
+/// A row that was clicked: `at` in the list `of` or, with none, in the queue.
+@derive(Eq) pub struct Spot { of: Option<Rows>, at: u64, uri: str }
+
 pub enum Msg {
     SignIn
     SignOut
@@ -399,6 +402,8 @@ pub enum Msg {
     ResetQueue
     RefreshQueue
 
+    /// A row was clicked: it alone is marked, or it is selected along with the others or up to it.
+    Mark { of: Option<Rows>, at: u64, range: bool, add: bool }
     Choose(str)
     ChooseAll
     ChooseNone
@@ -496,6 +501,9 @@ pub struct State {
     find: str = ""
     find_ns: u64 = 0
     in_artist: Found = Found {}
+    /// The row clicked last, and the song a range of selected ones starts from.
+    marked: Option<Spot> = .None
+    anchor: str = ""
     /// The URIs of the selected songs.
     chosen: Vec<str> = []
     oldest: bool = false

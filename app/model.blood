@@ -319,6 +319,8 @@ priv fn State.show(mut s: State, move place: Place) {
     s.find = ""
     s.in_artist = Found {}
     s.chosen = []
+    s.marked = .None
+    s.anchor = ""
     s.oldest = false
     s.saved_only = false
     s.expanded = ""
@@ -552,6 +554,7 @@ priv fn State.search(mut s: State, move text: str) {
 priv fn State.escape(mut s: State) {
     if s.menu is .Some(_) { s.menu = .None }
     else if s.chosen.len() > 0 { s.chosen = [] }
+    else if s.marked is .Some(_) { s.marked = .None }
     else if s.finding { s.set_finding(false) }
     else if s.place is .Library && s.library_query.len() > 0 { s.library_query = "" }
     else if s.place is .Shelf(.Show) && s.podcast_query.len() > 0 { s.podcast_query = "" }
@@ -679,6 +682,12 @@ priv fn State.add_to_picked(mut s: State) {
         s.jobs.push(.NewPlaylist { name, uris: move uris })
     }
 }
+
+/// Selects the song `uri`, or lets go of it.
+priv fn State.choose(mut s: State, move uri: str) { if s.chosen.contains(uri) { s.chosen = [u.clone() for u in s.chosen if u != uri] } else { s.chosen.push(move uri) } }
+
+/// Whether row `at` of the list `of` is the one clicked last.
+pub fn State.is_marked(s: State, of: Option<Rows>, at: u64, track: Track) -> bool { if s.marked is .Some(m) { m.of == of && m.at == at && m.uri == track.uri } else { false } }
 
 /// Puts the dragged row where it was let go of, and returns where in its list it is then.
 priv fn State.drop(mut s: State, d: Drag) -> u64 {
@@ -1165,6 +1174,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.finding = false
             s.find = ""
             s.tab = tab
+            s.marked = .None
             s.scroll = 0.0
             s.visit += 1
             s.read_more = false
@@ -1225,6 +1235,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Drag { of, from, dy, x, y, done } => {
             let drag = Drag { of, from, to: s.landing(of, from, dy), dy, x, y }
+            s.marked = .None
             s.drag = if done { .None } else { .Some(drag) }
             s.landed = .None
             if done {
@@ -1519,9 +1530,27 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .RefreshQueue => { if !s.guest() && !s.own_queue { s.ask_queue() } }
 
+        .Mark { of, at, range, add } => {
+            let list = if of is .Some(rows) { s.rows(rows).0 } else { s.queue.clone() }
+            if at >= list.len() { return }
+            let uri = list[at].uri.clone()
+            // Only the songs of an open list can be selected together.
+            let many = of == .Some(.Open) && s.artist() is .None && !s.guest()
+            let from: Option<u64> = .None
+            if many && range { for i in 0..list.len() { if list[i].uri == s.anchor { from = .Some(i) } } }
+            if from is .Some(start) {
+                let (low, high) = if start < at { (start, at) } else { (at, start) }
+                for i in low..=high { if !s.chosen.contains(list[i].uri) { s.chosen.push(list[i].uri.clone()) } }
+                return
+            }
+            s.anchor = uri.clone()
+            s.marked = .None
+            if many && (range || add) { s.choose(move uri) } else { s.marked = .Some(Spot { of, at, uri: move uri }) }
+        }
         .Choose(uri) => {
             s.menu = .None
-            if s.chosen.contains(uri) { s.chosen = [u.clone() for u in s.chosen if u != uri] } else { s.chosen.push(move uri) }
+            s.anchor = uri.clone()
+            s.choose(move uri)
         }
         .ChooseAll => {
             s.menu = .None

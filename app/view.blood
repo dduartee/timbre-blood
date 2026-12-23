@@ -340,10 +340,13 @@ fn State.queue_keys(s: State) -> Vec<str> {
 
 fn queue_row(s: State, mut v: ui.View<Msg>, i: u64, track: Track) {
     let p = s.theme
-    let style = v.style(ui.Style { radius: s.theme.round, bg: .Some(ui.Color.clear()), hover_bg: .Some(s.hover()), pressed_bg: .Some(p.pressed) })
+    let marked = s.is_marked(.None, i, track)
+    let style = v.style(ui.Style { radius: s.theme.round, bg: .Some(if marked { p.hover } else { ui.Color.clear() }), hover_bg: .Some(s.hover()), pressed_bg: .Some(p.pressed) })
     v.row("song", ui.Box { h: .Fixed(54.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0), style }) { mut v =>
         let hot = s.drag is .None && v.hover_within(v.scope_id())
-        drag_or_click(s, mut v, .Queue, i, .PlayQueued(i))
+        // The first is what Enter does.
+        v.on_click(.PlayQueued(i))
+        drag_or(s, mut v, .Queue, i, .Mark { of: .None, at: i, range: false, add: false })
         styled_icon(s, mut v, "grip", "grip", .Secondary, 16.0, ui.Style { opacity: 0.32, hover_opacity: .Some(0.8), inherit_hover: true })
         v.stack("cover", ui.Box { w: .Fixed(38.0), h: .Fixed(38.0) }) { mut v =>
             cover(s, mut v, "art", track.cover, 38.0, 5.0)
@@ -360,7 +363,7 @@ fn queue_row(s: State, mut v: ui.View<Msg>, i: u64, track: Track) {
             icon(s, mut v, "icon", "close", .Secondary, 13.0)
         }
     }
-    v.on_input { move e => track_input(e, track, .None, .Some(i)) }
+    v.on_input { move e => if twice(e) { .Send(.PlayQueued(i)) } else { track_input(e, track, .None, .Some(i)) } }
 }
 
 fn heading_small(s: State, mut v: ui.View<Msg>, key: str, text: str, resets: bool) {

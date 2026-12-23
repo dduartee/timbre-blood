@@ -1,16 +1,23 @@
 /// Draws the app without a window and saves pictures of it, to look at beside the Go app's.
 namespace timbre.shots
 
+const SHIFT: u32 = 2u32
+const CTRL: u32 = 1u32
+
 enum Step {
     /// Lets the app run and animations land.
     Wait(u64)
     Click { x: f32, y: f32 }
+    /// A click with Shift or Ctrl held.
+    ShiftClick { x: f32, y: f32 }
+    CtrlClick { x: f32, y: f32 }
     RightClick { x: f32, y: f32 }
     Hover { x: f32, y: f32 }
     Press { x: f32, y: f32 }
     LetGo { x: f32, y: f32 }
     Wheel(f32)
     Type(str)
+    Enter
     Tell(timbre.Msg)
     Shot(str)
 }
@@ -109,16 +116,22 @@ fn album_steps() -> Vec<Step> {
     out
 }
 
-/// The play buttons on the rows of a playlist, the search, the library and the queue.
+/// What a click, a double click and the keyboard do to the rows of a playlist and the queue.
 fn row_steps() -> Vec<Step> {
     let out: Vec<Step> = [
         .Wait(1200), .Tell(.Go(.Open(playlists()[1].clone()))), .Wait(500)
         .Hover { x: 283.0, y: 334.0 }, .Wait(400), .Shot("r_number")
+        .Click { x: 500.0, y: 390.0 }, .Hover { x: 700.0, y: 20.0 }, .Wait(300), .Shot("r_marked")
+        .ShiftClick { x: 500.0, y: 558.0 }, .CtrlClick { x: 500.0, y: 446.0 }, .Hover { x: 700.0, y: 20.0 }, .Wait(300), .Shot("r_range")
+        .Tell(.Escape), .Click { x: 500.0, y: 446.0 }, .Enter, .Wait(300), .Shot("r_enter")
+        .Click { x: 500.0, y: 502.0 }, .Click { x: 500.0, y: 502.0 }, .Wait(300), .Shot("r_twice")
         .Wheel(900.0), .Wait(500), .Shot("r_scrolled")
         .Tell(.Go(.Search)), .Tell(.Query("fire")), .Wait(900), .Tell(.Tab(1)), .Wait(300), .Hover { x: 500.0, y: 250.0 }, .Wait(300), .Shot("r_search")
         .Tell(.Go(.Library)), .Tell(.ListView(true)), .Wait(400), .Hover { x: 500.0, y: 200.0 }, .Wait(400), .Shot("r_library")
         .Tell(.ListView(false)), .Wait(400), .Hover { x: 330.0, y: 200.0 }, .Wait(500), .Shot("r_cards")
-        .Tell(.ToggleQueue), .Wait(700), .Hover { x: 1075.0, y: 378.0 }, .Wait(300), .Shot("r_queue")
+        .Tell(.ToggleQueue), .Wait(700), .Click { x: 1075.0, y: 378.0 }, .Wait(300), .Shot("r_queue")
+        .Click { x: 1075.0, y: 378.0 }, .Click { x: 1075.0, y: 378.0 }, .Wait(300), .Shot("r_queue-twice")
+        .Click { x: 1075.0, y: 432.0 }, .Enter, .Wait(300), .Shot("r_queue-enter")
     ]
     out
 }
@@ -292,7 +305,7 @@ fn play(out: str, connected: bool, w: f32, h: f32, steps: Vec<Step>) needs { ui.
         if now < until { continue }
         let step = steps[at].clone()
         let _ = r.with_window(ui.app.MAIN) { mut w => act(mut w, step, part, out) }
-        if step is .Click { .. } | .RightClick { .. } && part < 2 {
+        if step is .Click { .. } | .RightClick { .. } | .ShiftClick { .. } | .CtrlClick { .. } && part < 2 {
             part += 1
             until = now + 30_000_000
             continue
@@ -374,7 +387,10 @@ fn act(mut w: ui.Window, step: Step, part: u64, out: str) needs { ui.WindowHost 
         .LetGo { x, y } => click(w, 2, 0, x, y)
         .Click { x, y } => click(w, part, 0, x, y)
         .RightClick { x, y } => click(w, part, 1u32 << ui.engine.BUTTON_SHIFT, x, y)
+        .ShiftClick { x, y } => click(w, part, SHIFT, x, y)
+        .CtrlClick { x, y } => click(w, part, CTRL, x, y)
         .Wheel(dy) => post(w, ui.engine.EV_SCROLL, 0, 0.0, 0.0 - dy)
+        .Enter => { let _ = w.post_event(ui.engine.EV_KEY, 0u32, ui.tokens.KEY_ENTER.to_i32(), 0) }
         .Shot(name) => { let _ = w.screenshot("${out}/${name}.png") }
     }
 }

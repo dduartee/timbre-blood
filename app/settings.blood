@@ -311,13 +311,14 @@ fn filled(s: State, mut v: ui.View<Msg>, label: str, move msg: Msg) {
 // The keyboard
 
 /// What each shortcut does, and its keys. "/" stands between two ways to do the same.
-const KEYS: [(str, str); 19] = [
+const KEYS: [(str, str); 21] = [
     ("Search", "Ctrl K or /"), ("Search in artist or list", "Ctrl F"),
     ("Play / Pause", "Space or Ctrl P"), ("Pause", "Ctrl Shift P"),
     ("Next track", "Ctrl N or Ctrl →"), ("Previous track", "Ctrl Shift N or Ctrl ←"),
     ("Seek 5 seconds", "← →"), ("Volume", "Ctrl ↑ ↓"),
     ("Mute", "M"), ("Lyrics", "L"), ("Up Next", "Q"), ("Shuffle", "S"), ("Repeat", "R"),
     ("Settings", "Ctrl ,"), ("Back", "Alt ←"), ("Forward", "Alt →"),
+    ("Play the marked song", "Enter"), ("Select songs", "Ctrl or Shift click"),
     ("Close or clear", "Esc"), ("Open menus", "Right-click"), ("Quit", "Ctrl Q"),
 ]
 

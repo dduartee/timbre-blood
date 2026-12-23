@@ -92,6 +92,11 @@ fn place(s: State, mut v: ui.View<Msg>, key: str, y: f32, height: f32, lift: f32
 /// go on the one box: a press takes only the topmost, and a drag there keeps the click to itself.
 fn drag_or_click(s: State, mut v: ui.View<Msg>, of: Dragged, from: u64, move click: Msg) {
     v.on_click(click.clone())
+    drag_or(s, mut v, of, from, move click)
+}
+
+/// The drag alone, for a row that does something else when it is clicked with the keyboard.
+fn drag_or(s: State, mut v: ui.View<Msg>, of: Dragged, from: u64, move click: Msg) {
     v.on_drag { e =>
         if s.drag is .None && e.dx.abs() < 4.0 && e.dy.abs() < 4.0 {
             if e.kind is .End { .Some(click.clone()) } else { .None }
