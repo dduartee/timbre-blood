@@ -310,8 +310,25 @@ struct Columns {
     select: bool = false
 }
 
+/// How wide what follows the length is.
+fn Columns.actions(c: Columns) -> f32 { if c.select { 106.0 } else { 80.0 } }
+
+/// What is left for the title in a list `width` wide.
+fn Columns.room(c: Columns, width: f32) -> f32 { width - 28.0 - c.number - (if c.cover > 0.0 { c.cover + 14.0 } else { 0.0 }) - c.extra - c.length - c.actions() }
+
+/// Leaves out the album, the cover and then the length where the title would have no room.
+fn State.fitted(s: State, wanted: Columns) -> Columns {
+    let cols = wanted
+    let width = s.inner()
+    if cols.room(width) < 110.0 { cols.extra = 0.0 }
+    if cols.room(width) < 90.0 && cols.number > 0.0 { cols.cover = 0.0 }
+    if cols.room(width) < 90.0 { cols.length = 0.0 }
+    cols
+}
+
 /// Row `i` of the list `of`.
-fn track_row(s: State, mut v: ui.View<Msg>, i: u64, track: Track, of: Rows, cols: Columns) {
+fn track_row(s: State, mut v: ui.View<Msg>, i: u64, track: Track, of: Rows, wanted: Columns) {
+    let cols = s.fitted(wanted)
     let p = s.theme
     let current = s.is_current(track)
     let menu_open = if s.menu is .Some(menu) { if menu.of is .Track { track: t, .. } { t.uri == track.uri } else { false } } else { false }
@@ -353,9 +370,9 @@ fn track_row(s: State, mut v: ui.View<Msg>, i: u64, track: Track, of: Rows, cols
             let style = s.plain(if cols.plain { 14.0 } else { 13.0 })
             album_link(s, mut v, "extra", track, .Fixed(cols.extra), style)
         }
-        v.text_box("length", clock(track.ms), .Fixed(cols.length), .Hug, v.style(centered(type(14.0, REGULAR, if current { p.text } else { p.secondary }))))
+        if cols.length > 0.0 { v.text_box("length", clock(track.ms), .Fixed(cols.length), .Hug, v.style(centered(type(14.0, REGULAR, if current { p.text } else { p.secondary })))) }
         if s.guest() { return }
-        v.row("actions", ui.Box { w: .Fixed(if cols.select { 106.0 } else { 80.0 }), h: .Fill, gap: 4.0, align: .Center, justify: .End }) { mut v =>
+        v.row("actions", ui.Box { w: .Fixed(cols.actions()), h: .Fill, gap: 4.0, align: .Center, justify: .End }) { mut v =>
             if !track.is_episode() { icon_opener(s, mut v, "Add to playlist", "playlist-add", .Secondary, 32.0, 18.0, .AddTo([track.clone()])) }
             heart(s, mut v, track, 32.0)
             if cols.select { ring(s, mut v, chosen, s.chosen.len() > 0, .Choose(track.uri.clone())) }

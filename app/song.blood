@@ -197,7 +197,7 @@ fn similar(s: State, view: f32, mut v: ui.View<Msg>) {
     let cols = Columns { number: 34.0, cover: 40.0, extra: 200.0, length: 62.0, turn: .Pane(std.num.max<f32>(tall - view, 0.0)) }
     pane(s, "similar", tall, view, mut v) { mut v =>
         v.spacer("above", .Fill, .Fixed(16.0))
-        column_names(s, mut v, 34.0, 200.0, 62.0, 80.0)
+        column_names(s, mut v, cols)
         rule(s, mut v, "line")
         v.spacer("below", .Fill, .Fixed(6.0))
         for i in 0..tracks.len() { track_row(s, mut v, i, tracks[i], .Similar, cols) }
@@ -205,14 +205,15 @@ fn similar(s: State, view: f32, mut v: ui.View<Msg>) {
 }
 
 /// The names over a table of songs. Without `album` it has no such column.
-fn column_names(s: State, mut v: ui.View<Msg>, number: f32, album: f32, length: f32, actions: f32) {
+fn column_names(s: State, mut v: ui.View<Msg>, wanted: Columns) {
+    let cols = s.fitted(wanted)
     let style = s.plain(12.0)
     v.row("names", ui.Box { h: .Fixed(33.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-        v.text_box("n", "#", .Fixed(number), .Hug, v.style(style))
+        v.text_box("n", "#", .Fixed(cols.number), .Hug, v.style(style))
         line(mut v, "title", "Title", style)
-        if album > 0.0 { v.text_box("album", "Album", .Fixed(album), .Hug, v.style(style)) }
-        v.text_box("length", "Duration", .Fixed(length), .Hug, v.style(centered(style)))
-        if !s.guest() { v.spacer("actions", .Fixed(actions), .Fixed(1.0)) }
+        if cols.extra > 0.0 { v.text_box("album", "Album", .Fixed(cols.extra), .Hug, v.style(style)) }
+        if cols.length > 0.0 { v.text_box("length", "Duration", .Fixed(cols.length), .Hug, v.style(centered(style))) }
+        if !s.guest() { v.spacer("actions", .Fixed(cols.actions()), .Fixed(1.0)) }
     }
 }
 

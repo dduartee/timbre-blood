@@ -4,9 +4,14 @@ namespace timbre
 /// How wide the column beside the songs is.
 fn State.side_width(s: State) -> f32 { clamp(s.inner() * 0.29, 264.0, 420.0) }
 
+/// An album's songs all have its cover and name.
+fn Card.columns(c: Card) -> Columns {
+    let album = c.kind is .Album
+    Columns { number: 34.0, cover: if album { 0.0 } else { 40.0 }, extra: if album { 0.0 } else { 144.0 }, length: 62.0, turn: .List, select: true }
+}
+
 fn list_page(s: State, card: Card, mut v: ui.View<Msg>) {
-    let album = card.kind is .Album
-    let cols = Columns { number: 34.0, cover: if album { 0.0 } else { 40.0 }, extra: if album { 0.0 } else { 144.0 }, length: 62.0, turn: .List, select: true }
+    let cols = card.columns()
     let side: Option<Card> = if s.has_side() { .Some(card.clone()) } else { .None }
     list_frame(
         s, s.scroll_offset(mut v), mut v, { mut v => list_head(s, card, mut v) }, { mut v, i, track => track_row(s, mut v, i, track, .Open, cols) },
@@ -64,7 +69,7 @@ fn list_head(s: State, card: Card, mut v: ui.View<Msg>) {
     v.spacer("gap2", .Fill, .Fixed(18.0))
     if s.chosen.len() > 0 { chosen_bar(s, mut v) } else { list_bar(s, card, mut v) }
     v.space()
-    column_names(s, mut v, 34.0, if album { 0.0 } else { 144.0 }, 62.0, 106.0)
+    column_names(s, mut v, card.columns())
     rule(s, mut v, "line")
 }
 

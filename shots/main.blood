@@ -50,6 +50,7 @@ fn small_steps() -> Vec<Step> {
         .Tell(.Go(.Open(playlists()[0].clone()))), .Wait(500), .Shot("small-playlist")
         .Tell(.Go(.Settings)), .Wait(500), .Shot("small-settings")
         .Tell(.ShowSong { lyrics: false }), .Wait(900), .Shot("small-song")
+        .Tell(.SetLayout(.Floating)), .Tell(.Go(.Open(playlists()[0].clone()))), .Tell(.ToggleQueue), .Wait(900), .Shot("small-floating")
     ]
 }
 
