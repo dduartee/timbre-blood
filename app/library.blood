@@ -54,7 +54,11 @@ fn card_rows(s: State, mut v: ui.View<Msg>, cards: [Card]) {
                 }
             ) { mut v =>
                 v.on_click(.Go(.Open(c.clone())))
-                card_cover(s, mut v, c, 38.0, 5.0, false)
+                let hot = v.hover_within(v.scope_id())
+                v.stack("art", ui.Box { w: .Fixed(38.0), h: .Fixed(38.0) }) { mut v =>
+                    card_cover(s, mut v, c, 38.0, 5.0, false)
+                    if s.can_play(c) && (hot || s.plays(c)) { cover_shade(s, mut v, 38.0, if c.kind is .Artist { 19.0 } else { 5.0 }, s.plays(c), .PlayCard(c.clone()), .None) }
+                }
                 v.col("text", ui.Box { gap: 2.0 }) { mut v =>
                     line(mut v, "title", c.title, type(13.5, MEDIUM, if s.plays(c) { p.accent } else { p.text }))
                     line(mut v, "sub", c.about(), type(12.0, REGULAR, p.muted))

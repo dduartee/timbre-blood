@@ -15,7 +15,7 @@ enum Step {
     Shot(str)
 }
 
-/// Usage: `shots OUT_DIR [connected | playing | album | browse | drag | small | speaker | looks]`. Without a second word no account
+/// Usage: `shots OUT_DIR [connected | playing | album | browse | drag | small | speaker | rows | looks]`. Without a second word no account
 /// is connected. `small` is the least the window can be.
 pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost } {
@@ -26,6 +26,7 @@ pub fn main() -> u8 {
         else if which == "album" { play(out, true, 1180.0, 780.0, album_steps()) }
         else if which == "browse" { play(out, true, 1180.0, 780.0, browse_steps()) }
         else if which == "drag" { play(out, true, 1180.0, 780.0, drag_steps()) }
+        else if which == "rows" { play(out, true, 1180.0, 780.0, row_steps()) }
         else if which == "looks" { play(out, true, 1180.0, 780.0, look_steps()) }
         else if which == "speaker" { play(out, true, 1180.0, 780.0, speaker_steps()) }
         else if which == "small" {
@@ -105,6 +106,20 @@ fn album_steps() -> Vec<Step> {
     out.push(.Tell(.ShowSong { lyrics: true }))
     out.push(.Wait(900))
     out.push(.Shot("a_song"))
+    out
+}
+
+/// The play buttons on the rows of a playlist, the search, the library and the queue.
+fn row_steps() -> Vec<Step> {
+    let out: Vec<Step> = [
+        .Wait(1200), .Tell(.Go(.Open(playlists()[1].clone()))), .Wait(500)
+        .Hover { x: 283.0, y: 334.0 }, .Wait(400), .Shot("r_number")
+        .Wheel(900.0), .Wait(500), .Shot("r_scrolled")
+        .Tell(.Go(.Search)), .Tell(.Query("fire")), .Wait(900), .Tell(.Tab(1)), .Wait(300), .Hover { x: 500.0, y: 250.0 }, .Wait(300), .Shot("r_search")
+        .Tell(.Go(.Library)), .Tell(.ListView(true)), .Wait(400), .Hover { x: 500.0, y: 200.0 }, .Wait(400), .Shot("r_library")
+        .Tell(.ListView(false)), .Wait(400), .Hover { x: 330.0, y: 200.0 }, .Wait(500), .Shot("r_cards")
+        .Tell(.ToggleQueue), .Wait(700), .Hover { x: 1075.0, y: 378.0 }, .Wait(300), .Shot("r_queue")
+    ]
     out
 }
 

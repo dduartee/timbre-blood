@@ -316,21 +316,32 @@ fn track_row(s: State, mut v: ui.View<Msg>, i: u64, track: Track, of: Rows, cols
     let current = s.is_current(track)
     let menu_open = if s.menu is .Some(menu) { if menu.of is .Track { track: t, .. } { t.uri == track.uri } else { false } } else { false }
     let chosen = cols.select && s.chosen.contains(track.uri)
+    let playing = current && s.now.playing
     let style = v.style(ui.Style {
         radius: s.theme.round, bg: .Some(if menu_open || chosen { p.hover } else { ui.Color.clear() }), hover_bg: .Some(p.hover), pressed_bg: .Some(p.pressed)
     })
     v.row_ix(i, ui.Box { h: .Fixed(ROW), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style }) { mut v =>
         v.on_click(.PlayRow { of, at: i })
+        let hot = v.hover_within(v.scope_id())
         if cols.number > 0.0 {
             v.row("number", ui.Box { w: .Fixed(cols.number), h: .Fill, align: .Center }) { mut v =>
-                if current && s.now.playing { bars(mut v, p.accent) } else {
+                if hot {
+                    v.row("play", ui.Box { h: .Fixed(32.0), align: .Center, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) }) { mut v =>
+                        v.on_click(.PlayRow { of, at: i })
+                        v.describe(0, if playing { "Pause" } else { "Play" })
+                        icon(s, mut v, "icon", if playing { "pause" } else { "play" }, if current { .Accent } else { .Text }, 13.0)
+                    }
+                } else if playing { bars(mut v, p.accent) } else {
                     let n = if cols.plain && i < 9 { "0${i + 1}" } else { "${i + 1}" }
                     v.text("n", n, v.style(type(14.0, REGULAR, if current { p.accent } else { p.secondary })))
                 }
             }
         }
         if cols.cover > 0.0 {
-            cover(s, mut v, "cover", track.cover, cols.cover, 4.0)
+            v.stack("cover", ui.Box { w: .Fixed(cols.cover), h: .Fixed(cols.cover) }) { mut v =>
+                cover(s, mut v, "art", track.cover, cols.cover, 4.0)
+                if cols.number == 0.0 && (hot || playing) { cover_shade(s, mut v, cols.cover, 4.0, playing, .PlayRow { of, at: i }, .None) }
+            }
             v.spacer("gap", .Fixed(if cols.cover > 40.0 { 16.0 } else { 14.0 }), .Fixed(1.0))
         }
         v.col("text", ui.Box { gap: 2.0, pad: ui.Insets { right: 12.0 } }) { mut v =>
@@ -504,6 +515,18 @@ fn cover_play(s: State, mut v: ui.View<Msg>, hot: bool, playing: bool, move msg:
             v.describe(0, if playing { "Pause" } else { "Play" })
             icon(s, mut v, "icon", if playing { "pause" } else { "play" }, .OnAccent, 15.0)
         }
+    }
+}
+
+/// The play button over the whole of a small cover, in lists without numbers. In the queue it also
+/// drags the song `queued`.
+fn cover_shade(s: State, mut v: ui.View<Msg>, side: f32, radius: f32, playing: bool, move msg: Msg, queued: Option<u64>) {
+    let shade = ui.Color.srgb(0, 0, 0, 0.56)
+    let style = v.style(ui.Style { radius, bg: .Some(shade), hover_bg: .Some(shade.with_alpha(0.7)), fade_enter: true })
+    v.row("play", icon_box(side, style)) { mut v =>
+        if queued is .Some(i) { drag_or_click(s, mut v, .Queue, i, move msg) } else { v.on_click(move msg) }
+        v.describe(0, if playing { "Pause" } else { "Play" })
+        icon(s, mut v, "icon", if playing { "pause" } else { "play" }, .White, 14.0)
     }
 }
 

@@ -18,7 +18,7 @@ To play on this computer, open Settings and enter a Soloist API key. Timbre Bloo
 
 ```sh
 scripts/blood build --dev timbre.shots.main -o bin/shots
-bin/shots /tmp/shots              # without an account; add `connected`, `playing`, `album`, `browse`, `drag`, `looks`, `small` or `speaker` for others
+bin/shots /tmp/shots              # without an account; add `connected`, `playing`, `album`, `browse`, `drag`, `rows`, `looks`, `small` or `speaker` for others
 ```
 
 ## Not carried over from the Go app
