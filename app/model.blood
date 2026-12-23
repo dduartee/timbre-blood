@@ -20,8 +20,9 @@ pub const EPISODE: f32 = 116.0
 pub const BAR: f32 = 78.0
 /// The bar over the window.
 pub const TOP: f32 = 54.0
-/// What is above the first row of an open list.
-pub const HEAD: f32 = 202.0
+/// What stays in place above an open list, and the room before its first row.
+pub const HEAD: f32 = 196.0
+pub const LEAD: f32 = 6.0
 /// What is above the first row of the artist's songs, and above that list.
 pub const SONGS_HEAD: f32 = 82.0
 pub const BANNER: f32 = 250.0
@@ -105,7 +106,7 @@ pub fn State.row_height(s: State) -> f32 { if s.lists_episodes() { EPISODE } els
 
 /// The height of the scrolling track list, and what is above its first row.
 pub fn State.list_view(s: State) -> (f32, f32) {
-    if s.artist() is .Some(_) { (s.h - BAR - TOP - BANNER, SONGS_HEAD) } else { (s.h - BAR - TOP, HEAD) }
+    if s.artist() is .Some(_) { (s.h - BAR - TOP - BANNER, SONGS_HEAD) } else { (s.h - BAR - TOP - HEAD, LEAD) }
 }
 
 /// How far the track list can scroll.
@@ -561,11 +562,6 @@ priv fn State.escape(mut s: State) {
 
 priv fn State.set_finding(mut s: State, open: bool) {
     s.finding = open
-    if open && s.artist() is .None {
-        // The field is at the top of the list.
-        s.scroll = 0.0
-        s.smooth = false
-    }
     s.find = ""
     s.find_ns = 0
     s.in_artist = Found {}

@@ -6,27 +6,19 @@ fn State.side_width(s: State) -> f32 { clamp(s.inner() * 0.29, 264.0, 420.0) }
 
 fn list_page(s: State, card: Card, mut v: ui.View<Msg>) {
     let album = card.kind is .Album
-    let offset = s.scroll_offset(mut v)
-    v.row("list", ui.Box { h: .Fill, gap: 36.0, pad: ui.Insets.xy(INSET, 0.0) }) { mut v =>
-        v.stack("main", ui.Box { h: .Fill }) { mut v =>
-            let cols = Columns { number: 34.0, cover: if album { 0.0 } else { 40.0 }, extra: if album { 0.0 } else { 144.0 }, length: 62.0, turn: .List, select: true }
-            v.list("rows", ui.Box { h: .Fill }, s.list_at(offset)) { mut v =>
-                if s.rows_at(offset).0 == 0 { list_head(s, card, mut v) }
-                list_rows(s, offset, mut v) { mut v, i, track => track_row(s, mut v, i, track, .Open, cols) }
-            }
-            v.on_input { move e => wheel(e) }
-            list_empty(s, mut v)
-        }
-        if s.has_side() { list_side(s, card, mut v) }
-    }
-    scrollbar(s, offset, 0.0, mut v)
+    let cols = Columns { number: 34.0, cover: if album { 0.0 } else { 40.0 }, extra: if album { 0.0 } else { 144.0 }, length: 62.0, turn: .List, select: true }
+    let side: Option<Card> = if s.has_side() { .Some(card.clone()) } else { .None }
+    list_frame(
+        s, s.scroll_offset(mut v), mut v, { mut v => list_head(s, card, mut v) }, { mut v, i, track => track_row(s, mut v, i, track, .Open, cols) },
+        { mut v => list_empty(s, mut v) }, side
+    )
 }
 
 /// Says why the open list shows nothing.
 fn list_empty(s: State, mut v: ui.View<Msg>) {
     if s.listed.len() > 0 { return }
     let typed = s.find.trim()
-    v.row("none", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets { left: 8.0, top: HEAD + 20.0 } }) { mut v =>
+    v.row("none", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets { left: 8.0, top: 20.0 } }) { mut v =>
         let episodes = s.lists_episodes()
         let text = if typed.len() > 0 {
             "No ${if episodes { "episodes" } else { "tracks" }} match “${typed}”"
@@ -47,36 +39,33 @@ fn list_empty(s: State, mut v: ui.View<Msg>) {
 fn list_head(s: State, card: Card, mut v: ui.View<Msg>) {
     let p = s.theme
     let album = card.kind is .Album
-    v.col("head", ui.Box { h: .Fixed(HEAD), pad: ui.Insets { top: 24.0 } }) { mut v =>
-        line(mut v, "title", card.title, s.strong(30.0))
-        v.spacer("gap", .Fill, .Fixed(8.0))
-        v.row("about", ui.Box { h: .Fixed(18.0), gap: 5.0, align: .Center }) { mut v =>
-            let owner = card.sub.len() > 0 && !(card.kind is .Liked | .Repeat)
-            if owner {
-                if !album { v.text("by", "By", v.style(s.plain(13.5))) }
-                let style = type(13.5, MEDIUM, p.text)
-                if album && s.tracks.len() > 0 && s.tracks[0].maker() is .Some(artist) {
-                    link(s, mut v, "who", card.sub, style, .Go(.Open(artist.clone())))
-                } else {
-                    v.text("who", card.sub, v.style(style))
-                }
+    line(mut v, "title", card.title, s.strong(30.0))
+    v.spacer("gap", .Fill, .Fixed(8.0))
+    v.row("about", ui.Box { h: .Fixed(18.0), gap: 5.0, align: .Center }) { mut v =>
+        let owner = card.sub.len() > 0 && !(card.kind is .Liked | .Repeat)
+        if owner {
+            if !album { v.text("by", "By", v.style(s.plain(13.5))) }
+            let style = type(13.5, MEDIUM, p.text)
+            if album && s.tracks.len() > 0 && s.tracks[0].maker() is .Some(artist) {
+                link(s, mut v, "who", card.sub, style, .Go(.Open(artist.clone())))
+            } else {
+                v.text("who", card.sub, v.style(style))
             }
-            let facts: Vec<str> = []
-            if card.year.len() > 0 { facts.push(card.year.clone()) }
-            if s.tracks.len() > 0 {
-                facts.push(songs(s.tracks.len()))
-                facts.push(total_time(s.tracks.view_of()))
-            }
-            let text = std.text.join(facts, "  ·  ")
-            v.text("facts", if owner && text.len() > 0 { "·  ${text}" } else { text }, v.style(s.plain(13.5)))
         }
-        v.spacer("gap2", .Fill, .Fixed(14.0))
-        if s.chosen.len() > 0 { chosen_bar(s, mut v) } else { list_bar(s, card, mut v) }
-        v.space()
-        column_names(s, mut v, 34.0, if album { 0.0 } else { 144.0 }, 62.0, 106.0)
-        rule(s, mut v, "line")
-        v.spacer("gap3", .Fill, .Fixed(6.0))
+        let facts: Vec<str> = []
+        if card.year.len() > 0 { facts.push(card.year.clone()) }
+        if s.tracks.len() > 0 {
+            facts.push(songs(s.tracks.len()))
+            facts.push(total_time(s.tracks.view_of()))
+        }
+        let text = std.text.join(facts, "  ·  ")
+        v.text("facts", if owner && text.len() > 0 { "·  ${text}" } else { text }, v.style(s.plain(13.5)))
     }
+    v.spacer("gap2", .Fill, .Fixed(18.0))
+    if s.chosen.len() > 0 { chosen_bar(s, mut v) } else { list_bar(s, card, mut v) }
+    v.space()
+    column_names(s, mut v, 34.0, if album { 0.0 } else { 144.0 }, 62.0, 106.0)
+    rule(s, mut v, "line")
 }
 
 fn list_bar(s: State, card: Card, mut v: ui.View<Msg>) {

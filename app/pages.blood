@@ -205,8 +205,8 @@ fn tool_face(s: State, mut v: ui.View<Msg>, glyph: str, label: str, on: bool) {
 /// Where the list has scrolled to, on its way to where it was asked to go.
 fn State.scroll_offset(s: State, mut v: ui.View<Msg>) -> f32 { v.spring("scroll${s.visit}", s.scroll, if s.smooth { ui.motion.SNAP } else { ui.motion.INSTANT }) }
 
-/// The list's head as row 0 and then only the rows on screen. Once rows are left out, the head is
-/// off screen and only its height matters.
+/// What is before the first row as row 0, and then only the rows on screen. Once rows are left out,
+/// row 0 is off screen and only its height matters.
 fn State.list_at(s: State, offset: f32) -> ui.ListAt {
     let (first, end) = s.rows_at(offset)
     ui.ListAt {
@@ -215,7 +215,7 @@ fn State.list_at(s: State, offset: f32) -> ui.ListAt {
     }
 }
 
-/// The rows of the open list that are on screen, below its head.
+/// The rows of the open list that are on screen.
 fn list_rows(s: State, offset: f32, mut v: ui.View<Msg>, row: |mut ui.View<Msg>, u64, Track| -> ()) {
     let (first, end) = s.rows_at(offset)
     let (_, above) = s.list_view()
@@ -223,19 +223,41 @@ fn list_rows(s: State, offset: f32, mut v: ui.View<Msg>, row: |mut ui.View<Msg>,
     for i in first..end { row(mut v, i, s.tracks[s.listed[i]]) }
 }
 
-/// `top` is how much of the list something covers.
+/// Where the list is scrolled to. It starts `top` below what this is drawn over.
 fn scrollbar(s: State, offset: f32, top: f32, mut v: ui.View<Msg>) {
     let most = s.scroll_max()
     if most <= 0.0 { return }
     let (view, _) = s.list_view()
-    let room = view - top
-    let thumb = clamp(room * view / (view + most), 32.0, room)
+    let thumb = clamp(view * view / (view + most), 32.0, view)
     v.row("scrollbar", ui.Box { h: .Fill }) { mut v =>
         v.space()
         v.col("track", ui.Box { w: .Fixed(8.0), h: .Fill }) { mut v =>
-            v.spacer("above", .Fill, .Fixed(top + (room - thumb) * clamp(offset / most, 0.0, 1.0)))
+            v.spacer("above", .Fill, .Fixed(top + (view - thumb) * clamp(offset / most, 0.0, 1.0)))
             v.rect("thumb", ui.Box { w: .Fixed(5.0), h: .Fixed(thumb), style: v.style(ui.Style { corners: .Capsule, bg: .Some(s.theme.track) }) })
         }
+    }
+}
+
+/// An open list: `head` stays in place, the rows scroll under it, and `side` scrolls by itself beside them.
+fn list_frame(s: State, offset: f32, mut v: ui.View<Msg>, head: |mut ui.View<Msg>| -> (), row: |mut ui.View<Msg>, u64, Track| -> (), none: |mut ui.View<Msg>| -> (), side: Option<Card>) {
+    // The scrollbar lies in the margin after the rows.
+    let after = if side is .Some(_) { 14.0f32 } else { INSET }
+    v.row("list", ui.Box { h: .Fill, gap: 36.0 - after, pad: ui.Insets { left: INSET, right: if side is .Some(_) { INSET } else { 0.0 } } }) { mut v =>
+        v.stack("main", ui.Box { h: .Fill }) { mut v =>
+            v.col("page", ui.Box { h: .Fill }) { mut v =>
+                v.col("head", ui.Box { h: .Fixed(HEAD), pad: ui.Insets { top: 24.0, right: after } }) { mut v => head(mut v) }
+                v.stack("body", ui.Box { h: .Fill }) { mut v =>
+                    v.list("rows", ui.Box { h: .Fill, pad: ui.Insets { right: after } }, s.list_at(offset)) { mut v =>
+                        if s.rows_at(offset).0 == 0 { v.spacer("lead", .Fill, .Fixed(LEAD)) }
+                        list_rows(s, offset, mut v) { mut v, i, track => row(mut v, i, track) }
+                    }
+                    v.on_input { move e => wheel(e) }
+                    none(mut v)
+                }
+            }
+            scrollbar(s, offset, HEAD, mut v)
+        }
+        if side is .Some(card) { if card.kind is .Show { show_side(s, card, mut v) } else { list_side(s, card, mut v) } }
     }
 }
 
@@ -249,7 +271,7 @@ priv fn field_id(path: [str]) -> ui.Id {
 }
 
 /// The search in the open artist or list.
-pub fn find_id(is_artist: bool) -> ui.Id { if is_artist { field_id(["artist", "tabs", "box", "find", "field"]) } else { field_id(["list", "main", "rows", "head", "bar", "box", "find", "field"]) } }
+pub fn find_id(is_artist: bool) -> ui.Id { if is_artist { field_id(["artist", "tabs", "box", "find", "field"]) } else { field_id(["list", "main", "page", "head", "bar", "box", "find", "field"]) } }
 
 /// The filter of the library, and of the podcasts.
 pub fn filter_id() -> ui.Id { field_id(["shelf", "tools", "box", "filter", "field"]) }

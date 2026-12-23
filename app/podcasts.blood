@@ -84,60 +84,59 @@ fn episode_row(s: State, mut v: ui.View<Msg>, i: u64, t: Track, of: Rows, turn: 
 
 /// The episodes of a podcast, or those the user saved.
 fn episodes_page(s: State, card: Card, mut v: ui.View<Msg>) {
-    let offset = s.scroll_offset(mut v)
     let show = card.kind is .Show
-    v.row("list", ui.Box { h: .Fill, gap: 36.0, pad: ui.Insets.xy(INSET, 0.0) }) { mut v =>
-        v.stack("main", ui.Box { h: .Fill }) { mut v =>
-            v.list("rows", ui.Box { h: .Fill }, s.list_at(offset)) { mut v =>
-                if s.rows_at(offset).0 == 0 { episodes_head(s, card, mut v) }
-                list_rows(s, offset, mut v) { mut v, i, t => episode_row(s, mut v, i, t, .Open, .List) }
-            }
-            v.on_input { move e => wheel(e) }
-            if !show && s.tracks.len() == 0 && !s.loading && !s.failed {
-                v.col("none", ui.Box { gap: 12.0, pad: ui.Insets { left: 8.0, top: HEAD + 16.0 } }) { mut v =>
-                    v.text("text", "No saved episodes yet", v.style(s.plain(14.0)))
-                    pill(s, mut v, "Browse Podcasts", false, .Go(.Shelf(.Show)))
-                }
-            } else { list_empty(s, mut v) }
-        }
-        if show && s.has_side() {
-            let width = s.side_width()
-            v.scroll("side", ui.Box { w: .Fixed(width), h: .Fill, gap: 20.0, pad: ui.Insets { top: 24.0, bottom: 32.0 } }) { mut v =>
-                wide_picture(s, mut v, "art", card.cover, "podcasts", width, width, 0.5, ui.Style { radius: s.theme.round, shadow_blur: 32.0, shadow_dy: 12.0, shadow_alpha: 0.4 })
-                if card.about.len() > 0 {
-                    heading(s, mut v, "title", "About", 16.0)
-                    v.text_box("about", card.about, .Fill, .Hug, v.style(s.plain(13.0)))
-                }
-            }
+    let side: Option<Card> = if show && s.has_side() { .Some(card.clone()) } else { .None }
+    list_frame(
+        s, s.scroll_offset(mut v), mut v, { mut v => episodes_head(s, card, mut v) }, { mut v, i, t => episode_row(s, mut v, i, t, .Open, .List) },
+        { mut v => no_episodes(s, show, mut v) }, side
+    )
+}
+
+/// What shows where there are no episodes.
+fn no_episodes(s: State, show: bool, mut v: ui.View<Msg>) {
+    if show || s.tracks.len() > 0 || s.loading || s.failed {
+        list_empty(s, mut v)
+        return
+    }
+    v.col("none", ui.Box { gap: 12.0, pad: ui.Insets { left: 8.0, top: 16.0 } }) { mut v =>
+        v.text("text", "No saved episodes yet", v.style(s.plain(14.0)))
+        pill(s, mut v, "Browse Podcasts", false, .Go(.Shelf(.Show)))
+    }
+}
+
+/// The podcast's cover, and what it is about.
+fn show_side(s: State, card: Card, mut v: ui.View<Msg>) {
+    let width = s.side_width()
+    v.scroll("side", ui.Box { w: .Fixed(width), h: .Fill, gap: 20.0, pad: ui.Insets { top: 24.0, bottom: 32.0 } }) { mut v =>
+        wide_picture(s, mut v, "art", card.cover, "podcasts", width, width, 0.5, ui.Style { radius: s.theme.round, shadow_blur: 32.0, shadow_dy: 12.0, shadow_alpha: 0.4 })
+        if card.about.len() > 0 {
+            heading(s, mut v, "title", "About", 16.0)
+            v.text_box("about", card.about, .Fill, .Hug, v.style(s.plain(13.0)))
         }
     }
-    scrollbar(s, offset, 0.0, mut v)
 }
 
 fn episodes_head(s: State, card: Card, mut v: ui.View<Msg>) {
     let show = card.kind is .Show
-    v.col("head", ui.Box { h: .Fixed(HEAD), pad: ui.Insets { top: 24.0 } }) { mut v =>
-        line(mut v, "title", card.title, s.strong(30.0))
-        v.spacer("gap", .Fill, .Fixed(8.0))
-        let count = if s.tracks.len() > 0 { counted(s.tracks.len(), "episode", "episodes") } else { "" }
-        line(mut v, "about", if show && card.sub.len() > 0 { card.sub } else { count }, s.plain(13.5))
-        v.spacer("gap2", .Fill, .Fixed(14.0))
-        if show {
-            v.row("follow", ui.Box { h: .Fixed(34.0), gap: 8.0, align: .Center }) { mut v =>
-                pill(s, mut v, if s.saved(card) { "Following" } else { "Follow" }, s.saved(card), .LikeCard(card.clone()))
-                icon_opener(s, mut v, "More", "more", .Secondary, 34.0, 18.0, .List(card.clone()))
-            }
+    line(mut v, "title", card.title, s.strong(30.0))
+    v.spacer("gap", .Fill, .Fixed(8.0))
+    let count = if s.tracks.len() > 0 { counted(s.tracks.len(), "episode", "episodes") } else { "" }
+    line(mut v, "about", if show && card.sub.len() > 0 { card.sub } else { count }, s.plain(13.5))
+    v.spacer("gap2", .Fill, .Fixed(14.0))
+    if show {
+        v.row("follow", ui.Box { h: .Fixed(34.0), gap: 8.0, align: .Center }) { mut v =>
+            pill(s, mut v, if s.saved(card) { "Following" } else { "Follow" }, s.saved(card), .LikeCard(card.clone()))
+            icon_opener(s, mut v, "More", "more", .Secondary, 34.0, 18.0, .List(card.clone()))
         }
-        v.space()
-        v.row("bar", ui.Box { h: .Fixed(40.0), gap: 6.0, align: .Center }) { mut v =>
-            tool(s, mut v, "Order", "sort", if s.oldest { "Oldest first" } else { "Newest first" }, false, .ToggleOldest)
-            if show { tool(s, mut v, "Which episodes", "filter", if s.saved_only { "Saved" } else { "All Episodes" }, false, .ToggleSavedOnly) }
-            v.space()
-            find_box(s, mut v, "Search episodes", 220.0)
-        }
-        rule(s, mut v, "line")
-        v.spacer("gap3", .Fill, .Fixed(6.0))
     }
+    v.space()
+    v.row("bar", ui.Box { h: .Fixed(40.0), gap: 6.0, align: .Center }) { mut v =>
+        tool(s, mut v, "Order", "sort", if s.oldest { "Oldest first" } else { "Newest first" }, false, .ToggleOldest)
+        if show { tool(s, mut v, "Which episodes", "filter", if s.saved_only { "Saved" } else { "All Episodes" }, false, .ToggleSavedOnly) }
+        v.space()
+        find_box(s, mut v, "Search episodes", 220.0)
+    }
+    rule(s, mut v, "line")
 }
 
 fn episode_page(s: State, t: Track, mut v: ui.View<Msg>) {
