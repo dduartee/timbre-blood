@@ -132,6 +132,8 @@ fn row_steps() -> Vec<Step> {
         .Tell(.ToggleQueue), .Wait(700), .Click { x: 1075.0, y: 378.0 }, .Wait(300), .Shot("r_queue")
         .Click { x: 1075.0, y: 378.0 }, .Click { x: 1075.0, y: 378.0 }, .Wait(300), .Shot("r_queue-twice")
         .Click { x: 1075.0, y: 432.0 }, .Enter, .Wait(300), .Shot("r_queue-enter")
+        .Hover { x: 1000.0, y: 330.0 }, .Press { x: 1000.0, y: 330.0 }, .Hover { x: 1000.0, y: 500.0 }, .Hover { x: 1000.0, y: 680.0 }, .Wait(600), .Shot("r_slide-a")
+        .Wait(1500), .Shot("r_slide-b"), .LetGo { x: 1000.0, y: 680.0 }, .Wait(700), .Shot("r_slide-rest")
     ]
     out
 }
@@ -301,6 +303,7 @@ fn play(out: str, connected: bool, w: f32, h: f32, steps: Vec<Step>) needs { ui.
             s.wear(outfit.palette(timbre.theme_source()), now)
         }
         if s.fade_on(now) { r.invalidate_all() }
+        let _ = timbre.scroll_along(mut r, mut s, now)
         r.wake_now()
         if now < until { continue }
         let step = steps[at].clone()

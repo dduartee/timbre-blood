@@ -230,7 +230,13 @@ pub enum Entry {
 
 /// What is being dragged to another place in its list.
 @derive(Copy, Eq) pub enum Dragged { Queue, Section, Shelf, Playlist }
-@derive(Copy) pub struct Drag { of: Dragged, from: u64, to: u64, dy: f32, x: f32 = 0.0, y: f32 = 0.0 }
+@derive(Copy) pub struct Drag {
+    of: Dragged, from: u64, to: u64, dy: f32, x: f32 = 0.0, y: f32 = 0.0
+    /// How far the pointer has moved, where it is, and how far the queue was scrolled at first.
+    pull: f32 = 0.0
+    hand: f32 = 0.0
+    began: f32 = 0.0
+}
 
 /// A row that was clicked: `at` in the list `of` or, with none, in the queue.
 @derive(Eq) pub struct Spot { of: Option<Rows>, at: u64, uri: str }
@@ -320,8 +326,9 @@ pub enum Msg {
     HideShelf(Shelf)
     /// Moves the home page's row `name` by `by` cards, stopping at `most`.
     Step { name: str, by: i64, most: i64 }
-    /// Row `from` was dragged by `dy`, which has its top left at `x` and `y` in the window.
-    Drag { of: Dragged, from: u64, dy: f32, x: f32, y: f32, done: bool }
+    /// Row `from` was dragged by `dy`, which has its top left at `x` and `y` in the window, with the
+    /// pointer at `hand`. One that is `off` was called off.
+    Drag { of: Dragged, from: u64, dy: f32, x: f32, y: f32, hand: f32, done: bool, off: bool }
 
     ToggleQueue
     ListView(bool)
@@ -470,6 +477,9 @@ pub struct State {
     show_queue: bool = false
     steps: Map<str, i64> = Map.new()
     drag: Option<Drag> = .None
+    /// How far the queue is scrolled, and when it last was by a song held near its edge.
+    queue_y: f32 = 0.0
+    slid_ns: u64 = 0
     /// The row that was let go of last, until it has landed at `landed_ns`.
     landed: Option<(Dragged, u64)> = .None
     landed_ns: u64 = 0

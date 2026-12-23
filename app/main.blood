@@ -203,9 +203,10 @@ fn open_window(
             save_kept(s, cache)
         }
         s.dancing = has_canvas(mut r)
+        let sliding = scroll_along(mut r, mut s, now)
         due = s.next_due()
         let rest = std.num.min<u64>(due ?? theme_ns + THEME_NS, theme_ns + THEME_NS)
-        if s.fade is .Some(_) { rest = now + FADE_STEP_NS } else if has_work(mut r) {
+        if s.fade is .Some(_) || sliding { rest = now + FADE_STEP_NS } else if has_work(mut r) {
             // Shows what changed, then comes back at once to see what the pointer is on now.
             r.wake_now()
         }
@@ -246,6 +247,41 @@ fn has_canvas(mut r: ui.app.Runner<ui.app.Main, Msg>) -> bool {
     let out = slot.session.scene.slab.v.decl.canvases.len() > 0
     r.restore_slot(at, move slot)
     out
+}
+
+/// How close to the queue's top or bottom a held song makes it scroll, and how fast at most.
+const EDGE: f32 = 36.0
+const SLIDE: f32 = 640.0
+
+/// Scrolls the queue while a song is held near its top or bottom. True while it moves.
+pub fn scroll_along(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, now: u64) -> bool {
+    if !s.show_queue { return false }
+    let .Some(at) = r.find_slot(ui.app.MAIN) else { return false }
+    let .Some(slot) = r.take_slot(at) else { return false }
+    let moving = false
+    let id = queue_id()
+    if s.drag is .Some(d) && d.of is .Queue && slot.session.scene.rect_of(id) is .Some(box) {
+        let near = if d.hand < box.y + EDGE { d.hand - box.y - EDGE } else if d.hand > box.y + box.h - EDGE { d.hand - box.y - box.h + EDGE } else { 0.0 }
+        if near != 0.0 {
+            // The first step has no time before it to go by.
+            let ns = std.num.min<u64>(now - s.slid_ns, 2 * FADE_STEP_NS)
+            moving = scroll_area(mut slot.session.scene, id, "list", clamp(near / EDGE, -1.0, 1.0) * SLIDE * ns.to_f32() / SECOND.to_f32(), now)
+        }
+        s.slid_ns = now
+    }
+    let y = slot.session.scene.eph.scroll_at(id, now).x
+    let moved = y != s.queue_y
+    if moved { s.slide(y) }
+    r.restore_slot(at, move slot)
+    if moved { r.invalidate_all() }
+    moving
+}
+
+/// Scrolls the area `id` by `by`, as far as its only child `inner` goes. False when it was at its end.
+fn scroll_area(mut scene: ui.Scene<Msg>, id: ui.Id, inner: str, by: f32, now: u64) -> bool {
+    let .Some(area) = scene.rect_of(id) else { return false }
+    let .Some(all) = scene.rect_of(id.child(inner)) else { return false }
+    scene.eph.scroll_by(id, by, all.h - area.h, now)
 }
 
 /// Gives the pointer the cursor of what it is on.

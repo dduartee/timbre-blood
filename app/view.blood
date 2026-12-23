@@ -326,6 +326,13 @@ fn queue(s: State, mut v: ui.View<Msg>) {
     }
 }
 
+/// The part of the queue that scrolls.
+pub fn queue_id() -> ui.Id {
+    let id = ui.Id.root()
+    for name in ["window", "app", "top", "queue", "inner", "rows"] { id = id.child(name) }
+    id
+}
+
 /// What tells queued songs apart as they move: one that is there twice is told by which it is.
 fn State.queue_keys(s: State) -> Vec<str> {
     let seen: Map<str, u64> = Map.new()

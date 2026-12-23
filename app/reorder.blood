@@ -107,7 +107,7 @@ fn drag_or(s: State, mut v: ui.View<Msg>, of: Dragged, from: u64, move click: Ms
 /// What `e` does to row `from`. A drag that is called off leaves the row where it was.
 fn dragged(e: ui.DragEvent, of: Dragged, from: u64) -> Msg {
     let dy = if e.kind is .Cancel { 0.0 } else { e.dy }
-    .Drag { of, from, dy, x: e.rect.x + e.dx, y: e.rect.y + dy, done: e.kind is .End | .Cancel }
+    .Drag { of, from, dy, x: e.rect.x + e.dx, y: e.rect.y + dy, hand: e.y, done: e.kind is .End | .Cancel, off: e.kind is .Cancel }
 }
 
 /// The playlist on its way to the pins, over everything else.

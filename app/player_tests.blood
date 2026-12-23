@@ -339,9 +339,8 @@ fn drag_queued(mut s: timbre.State, at: u64, dy: f32) fails { std.NotFound } {
     scene.prefer(.Instant)
     let _ = scene.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, timbre.draw)
     let keys = s.queue_keys()
-    let id = ui.Id.root()
-    for name in ["window", "app", "top", "queue", "inner", "rows", "list"] { id = id.child(name) }
-    for name in [keys[at].clone(), "row", "song"] { id = id.child(name) }
+    let id = timbre.queue_id()
+    for name in ["list", keys[at].clone(), "row", "song"] { id = id.child(name) }
     let .Some(row) = scene.rect_of(id) else { fail std.NotFound {} }
     let (x, y) = (row.x + 150.0, row.y + 48.0)
     for input in [ui.Input.Move { x, y }, .Down { x, y }, .Move { x, y: y + dy / 2.0 }, .Move { x, y: y + dy }, .Up { x, y: y + dy }] {

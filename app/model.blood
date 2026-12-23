@@ -689,6 +689,15 @@ priv fn State.choose(mut s: State, move uri: str) { if s.chosen.contains(uri) { 
 /// Whether row `at` of the list `of` is the one clicked last.
 pub fn State.is_marked(s: State, of: Option<Rows>, at: u64, track: Track) -> bool { if s.marked is .Some(m) { m.of == of && m.at == at && m.uri == track.uri } else { false } }
 
+/// Takes in how far the queue is scrolled now. A song held over it stays under the pointer.
+pub fn State.slide(mut s: State, y: f32) {
+    s.queue_y = y
+    let .Some(d) = s.drag else { return }
+    if !(d.of is .Queue) { return }
+    let dy = d.pull + y - d.began
+    s.drag = .Some(Drag { dy, to: s.landing(.Queue, d.from, dy), ..d })
+}
+
 /// Puts the dragged row where it was let go of, and returns where in its list it is then.
 priv fn State.drop(mut s: State, d: Drag) -> u64 {
     match d.of {
@@ -1233,8 +1242,10 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let to = (s.steps.lookup_str(name) ?? 0) + by
             s.steps.insert(move name, if to > most { most } else if to < 0 { 0 } else { to })
         }
-        .Drag { of, from, dy, x, y, done } => {
-            let drag = Drag { of, from, to: s.landing(of, from, dy), dy, x, y }
+        .Drag { of, from, dy, x, y, hand, done, off } => {
+            let began = if s.drag is .Some(d) { d.began } else { s.queue_y }
+            let far = if off { 0.0 } else if of is .Queue { dy + s.queue_y - began } else { dy }
+            let drag = Drag { of, from, to: s.landing(of, from, far), dy: far, x, y, pull: dy, hand, began }
             s.marked = .None
             s.drag = if done { .None } else { .Some(drag) }
             s.landed = .None
