@@ -1,0 +1,425 @@
+/// D-Bus, which Linux desktops talk over: how its messages are written and read, and a connection
+/// to the user's own bus. There is no package for it, and `desktop.blood` needs only this much.
+namespace timbre
+
+/// A value in a message.
+@derive(Eq)
+pub enum Arg {
+    Byte(u8)
+    Flag(bool)
+    Int(i32)
+    Count(u32)
+    Long(i64)
+    Real(f64)
+    Text(str)
+    Path(str)
+    Sign(str)
+    Texts(Vec<str>)
+    /// An `a{sv}`.
+    Dict(Vec<(str, Arg)>)
+    Struct(Vec<Arg>)
+    /// An array of values that all have the signature `of`.
+    List { of: str, items: Vec<Arg> }
+    /// A `v`, holding the one value in it.
+    Any(Vec<Arg>)
+}
+
+pub enum Said { Call, Reply, Error, Signal }
+
+pub struct Message {
+    kind: Said
+    serial: u32 = 0
+    /// The message this one answers.
+    answers: u32 = 0
+    path: str = ""
+    iface: str = ""
+    member: str = ""
+    error: str = ""
+    to: str = ""
+    from: str = ""
+    args: Vec<Arg> = []
+}
+
+/// No message this app has a use for is longer.
+const LONGEST: u64 = 1_048_576
+
+/// The largest number of 32 and of 64 bits.
+const WORD: u64 = 4_294_967_295
+const ALL: u64 = 18_446_744_073_709_551_615
+
+/// A number as it is stored in as many bits as `most` has, and back.
+fn bits_of(x: i64, most: u64) -> u64 { if x < 0 { most - (0 - (x + 1)).to_u64() } else { x.to_u64() } }
+fn signed(bits: u64, most: u64) -> i64 { if bits > most / 2 { 0 - (most - bits).to_i64() - 1 } else { bits.to_i64() } }
+
+fn signature(a: Arg) -> str {
+    match a {
+        .Byte(_) => "y", .Flag(_) => "b", .Int(_) => "i", .Count(_) => "u", .Long(_) => "x", .Real(_) => "d", .Text(_) => "s", .Path(_) => "o", .Sign(_) => "g"
+        .Texts(_) => "as", .Dict(_) => "a{sv}", .Any(_) => "v"
+        .Struct(parts) => "(${std.text.join([signature(a) for a in parts], "")})"
+        .List { of, .. } => "a${of}"
+    }
+}
+
+/// What a value of this signature is aligned to.
+fn alignment(sign: str) -> u64 {
+    match if sign.len() > 0 { sign[0..1] } else { "" } { "y" | "g" | "v" => 1, "x" | "d" | "(" | "{" => 8, _ => 4 }
+}
+
+fn pad(mut out: Vec<u8>, to: u64) { while out.len() % to != 0 { out.push(0u8) } }
+
+fn put_text(mut out: Vec<u8>, text: str) {
+    pad(mut out, 4)
+    out.push_u32_le(text.len().to_u32())
+    out.push_bytes(text)
+    out.push(0u8)
+}
+
+fn put_sign(mut out: Vec<u8>, sign: str) {
+    out.push(sign.len().to_u8())
+    out.push_bytes(sign)
+    out.push(0u8)
+}
+
+fn put_long(mut out: Vec<u8>, bits: u64) {
+    pad(mut out, 8)
+    out.push_u32_le((bits & WORD).to_u32())
+    out.push_u32_le((bits >> 32).to_u32())
+}
+
+/// Starts an array, and says where its length goes and where its items begin.
+fn open_array(mut out: Vec<u8>, of: str) -> (u64, u64) {
+    pad(mut out, 4)
+    let at = out.len()
+    out.push_u32_le(0u32)
+    pad(mut out, alignment(of))
+    (at, out.len())
+}
+
+fn put(mut out: Vec<u8>, a: Arg) {
+    match a {
+        .Byte(x) => out.push(x)
+        .Flag(on) => {
+            pad(mut out, 4)
+            out.push_u32_le(if on { 1u32 } else { 0u32 })
+        }
+        .Int(x) => {
+            pad(mut out, 4)
+            out.push_u32_le(bits_of(x.to_i64(), WORD).to_u32())
+        }
+        .Count(x) => {
+            pad(mut out, 4)
+            out.push_u32_le(x)
+        }
+        .Long(x) => put_long(mut out, bits_of(x, ALL))
+        .Real(x) => put_long(mut out, x.to_bits())
+        .Text(text) | .Path(text) => put_text(mut out, text)
+        .Sign(sign) => put_sign(mut out, sign)
+        .Texts(texts) => {
+            let (at, start) = open_array(mut out, "s")
+            for text in texts { put_text(mut out, text) }
+            out.put_u32_le(at, (out.len() - start).to_u32())
+        }
+        .Dict(entries) => {
+            let (at, start) = open_array(mut out, "{")
+            for (key, value) in entries {
+                pad(mut out, 8)
+                put_text(mut out, key)
+                put_sign(mut out, signature(value))
+                put(mut out, value)
+            }
+            out.put_u32_le(at, (out.len() - start).to_u32())
+        }
+        .Struct(parts) => {
+            pad(mut out, 8)
+            for part in parts { put(mut out, part) }
+        }
+        .List { of, items } => {
+            let (at, start) = open_array(mut out, of)
+            for item in items { put(mut out, item) }
+            out.put_u32_le(at, (out.len() - start).to_u32())
+        }
+        .Any(held) => {
+            for value in held {
+                put_sign(mut out, signature(value))
+                put(mut out, value)
+            }
+        }
+    }
+}
+
+pub fn Message.write(m: Message) -> Vec<u8> {
+    let body: Vec<u8> = []
+    for a in m.args { put(mut body, a) }
+    let fields: Vec<Arg> = []
+    let texts = [(1u8, m.path.clone(), true), (2u8, m.iface.clone(), false), (3u8, m.member.clone(), false), (4u8, m.error.clone(), false), (6u8, m.to.clone(), false)]
+    for (code, text, path) in texts { if text.len() > 0 { fields.push(.Struct([.Byte(code), .Any([if path { Arg.Path(text.clone()) } else { Arg.Text(text.clone()) }])])) } }
+    if m.answers > 0u32 { fields.push(.Struct([.Byte(5u8), .Any([.Count(m.answers)])])) }
+    if m.args.len() > 0 { fields.push(.Struct([.Byte(8u8), .Any([.Sign(std.text.join([signature(a) for a in m.args], ""))])])) }
+    let kind = match m.kind { .Call => 1u8, .Reply => 2u8, .Error => 3u8, .Signal => 4u8 }
+    // `l` is little-endian; a reply isn't answered.
+    let out: Vec<u8> = [108u8, kind, if m.kind is .Call { 0u8 } else { 1u8 }, 1u8]
+    out.push_u32_le(body.len().to_u32())
+    out.push_u32_le(m.serial)
+    put(mut out, .List { of: "(yv)", items: move fields })
+    pad(mut out, 8)
+    out.push_bytes(body.view_of())
+    out
+}
+
+/// Reads values out of `bytes`, each at its alignment.
+struct Scan { bytes: Vec<u8>, at: u64 = 0 }
+
+fn Scan.pad(mut r: Scan, to: u64) { while r.at % to != 0 { r.at += 1 } }
+
+fn Scan.word(mut r: Scan) -> Option<u32> {
+    r.pad(4)
+    if r.at + 4 > r.bytes.len() { return .None }
+    let x = std.bytes.load_u32_le(r.bytes.view_of(), r.at)
+    r.at += 4
+    .Some(x)
+}
+
+fn Scan.long(mut r: Scan) -> Option<u64> {
+    r.pad(8)
+    let low = r.word()?
+    let high = r.word()?
+    .Some(low.to_u64() | (high.to_u64() << 32))
+}
+
+fn Scan.byte(mut r: Scan) -> Option<u8> {
+    if r.at >= r.bytes.len() { return .None }
+    r.at += 1
+    .Some(r.bytes[r.at - 1])
+}
+
+/// A text of `n` bytes, and the zero after it.
+fn Scan.text(mut r: Scan, n: u64) -> Option<str> {
+    if n > r.bytes.len() || r.at + n + 1 > r.bytes.len() { return .None }
+    let text = std.text.from_utf8_lossy(r.bytes[r.at..r.at + n])
+    r.at += n + 1
+    .Some(text)
+}
+
+/// How much of `sign` its first complete type takes.
+fn first_type(sign: str) -> u64 {
+    let depth: u64 = 0
+    for i in 0..sign.len() {
+        let c = sign[i..i + 1]
+        if c == "a" { continue }
+        if c == "(" || c == "{" { depth += 1 }
+        if (c == ")" || c == "}") && depth > 0 { depth -= 1 }
+        if depth == 0 { return i + 1 }
+    }
+    sign.len()
+}
+
+fn Scan.value(mut r: Scan, sign: str, depth: u64) -> Option<Arg> {
+    if sign.len() == 0 || depth > 16 { return .None }
+    match sign[0..1] {
+        "y" => return .Some(.Byte(r.byte()?))
+        "b" => return .Some(.Flag(r.word()? != 0u32))
+        "i" => return .Some(.Int(signed(r.word()?.to_u64(), WORD).to_i32()))
+        "u" | "h" => return .Some(.Count(r.word()?))
+        "x" | "t" => return .Some(.Long(signed(r.long()?, ALL)))
+        "d" => return .Some(.Real(std.f64.from_bits(r.long()?)))
+        "s" => {
+            let n = r.word()?
+            return .Some(.Text(r.text(n.to_u64())?))
+        }
+        "o" => {
+            let n = r.word()?
+            return .Some(.Path(r.text(n.to_u64())?))
+        }
+        "g" => {
+            let n = r.byte()?
+            return .Some(.Sign(r.text(n.to_u64())?))
+        }
+        "v" => {
+            let n = r.byte()?
+            let held = r.text(n.to_u64())?
+            return .Some(.Any([r.value(held, depth + 1)?]))
+        }
+        "(" | "{" => {
+            r.pad(8)
+            return .Some(.Struct(r.values(sign[1..first_type(sign) - 1], depth + 1)?))
+        }
+        "a" => {
+            let of = sign[1..first_type(sign)].clone()
+            let n = r.word()?
+            r.pad(alignment(of))
+            let end = r.at + n.to_u64()
+            if n.to_u64() > LONGEST || end > r.bytes.len() { return .None }
+            let items: Vec<Arg> = []
+            while r.at < end { items.push(r.value(of, depth + 1)?) }
+            return .Some(.List { of, items: move items })
+        }
+        _ => return .None
+    }
+}
+
+fn Scan.values(mut r: Scan, sign: str, depth: u64) -> Option<Vec<Arg>> {
+    let out: Vec<Arg> = []
+    let at: u64 = 0
+    while at < sign.len() {
+        let end = at + first_type(sign[at..sign.len()])
+        out.push(r.value(sign[at..end], depth)?)
+        at = end
+    }
+    .Some(move out)
+}
+
+/// The first message in `bytes` and how long it is, or nothing while part of it is still to come.
+/// One that can't be read comes back with nothing in it.
+pub fn read_message(bytes: [u8]) -> Option<(Message, u64)> {
+    if bytes.len < 16 { return .None }
+    let body = std.bytes.load_u32_le(bytes, 4).to_u64()
+    let fields = std.bytes.load_u32_le(bytes, 12).to_u64()
+    let start = (16 + fields + 7) / 8 * 8
+    let len = start + body
+    if len > LONGEST { return .Some((Message { kind: .Signal }, bytes.len)) }
+    if bytes.len < len { return .None }
+    let m = Message { kind: match bytes[1] { 1u8 => .Call, 2u8 => .Reply, 3u8 => .Error, _ => .Signal }, serial: std.bytes.load_u32_le(bytes, 8) }
+    if bytes[0] != 108u8 { return .Some((m, len)) }
+    let head = Scan { bytes: [b for b in bytes[0..start]], at: 12 }
+    let sign = ""
+    if head.value("a(yv)", 0) is .Some(found) && found is .List { items, .. } {
+        for item in items {
+            let .Struct(parts) = item else { continue }
+            if parts.len() != 2 { continue }
+            let .Byte(code) = parts[0] else { continue }
+            let .Any(held) = parts[1] else { continue }
+            match held[0] {
+                .Path(text) => if code == 1u8 { m.path = text.clone() }
+                .Text(text) => match code {
+                    2u8 => m.iface = text.clone(), 3u8 => m.member = text.clone(), 4u8 => m.error = text.clone(), 6u8 => m.to = text.clone()
+                    7u8 => m.from = text.clone(), _ => {}
+                }
+                .Count(n) => if code == 5u8 { m.answers = n }
+                .Sign(text) => if code == 8u8 { sign = text.clone() }
+                _ => {}
+            }
+        }
+    }
+    let rest = Scan { bytes: [b for b in bytes[start..len]] }
+    m.args = rest.values(sign, 0) ?? []
+    .Some((m, len))
+}
+
+/// The text `m` carries as its value number `i`.
+pub fn Message.text(m: Message, i: u64) -> str {
+    if i >= m.args.len() { return "" }
+    match m.args[i] { .Text(text) | .Path(text) => text.clone(), _ => "" }
+}
+pub fn Message.int(m: Message, i: u64) -> i64 {
+    if i >= m.args.len() { return 0 }
+    match m.args[i] { .Int(x) => x.to_i64(), .Count(x) => x.to_i64(), .Long(x) => x, _ => 0 }
+}
+
+// The connection
+
+/// A connection to the bus. Whoever opens it closes it.
+pub struct Bus { fd: std.os.Fd, poll: std.sys.Poller, last: u32, inbox: std.bytes.Bytes, name: str }
+
+const BUS_READY: std.sys.Token = std.sys.Token { raw: 1 }
+const BUS_WOKEN: std.sys.Token = std.sys.Token { raw: 2 }
+
+/// Where the user's bus is, or nothing when there is none.
+fn bus_path() -> str needs { std.sys.Env } {
+    for part in std.text.split(std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "", ";") {
+        for field in std.text.split(part, ",") {
+            for start in ["unix:path=", "path="] { if field.starts_with(start) { return field[start.len()..field.len()].clone() } }
+        }
+    }
+    if std.sys.Env.var("XDG_RUNTIME_DIR") is .Some(dir) { return "${dir}/bus" }
+    ""
+}
+
+pub fn Bus.open(path: str) -> Bus needs { std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll } fails { std.sys.IoError } {
+    let poll = std.sys.Poll.open()?
+    let fd = try { std.sys.Unix.connect(path)? } catch {
+        error => {
+            close_poll(move poll)
+            fail error
+        }
+    }
+    let bus = Bus { fd: move fd, poll: move poll, last: 0u32, inbox: std.bytes.Bytes.new(), name: "" }
+    let greeted = try {
+        std.sys.Poll.register_fd(mut bus.poll, bus.fd.borrow(), BUS_READY, std.sys.Interest.of(.Readable))?
+        bus.greet()?
+    } catch { _ => false }
+    if !greeted {
+        bus.close()
+        fail std.sys.IoError { kind: .Invalid, path: path.clone() }
+    }
+    bus
+}
+
+/// Signs in as the user, whom the bus knows from the socket itself.
+fn Bus.greet(mut bus: Bus) -> bool needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    std.sys.Net.send(bus.fd, "\0AUTH EXTERNAL\r\nDATA\r\nBEGIN\r\n")?
+    let until = std.sys.Clock.now() + 2 * SECOND
+    loop {
+        let text = std.text.from_utf8_lossy(bus.inbox.view_of())
+        if text.contains("REJECTED") || std.sys.Clock.now() > until { return false }
+        if find(text, "OK ") is .Some(at) && find(text[at..text.len()], "\r\n") is .Some(end) {
+            bus.inbox.consume(at + end + 2)
+            break
+        }
+        if !bus.listen(.Some(200 * MILLI))? { return false }
+    }
+    let hello = bus.ask(Message { kind: .Call, path: "/org/freedesktop/DBus", iface: "org.freedesktop.DBus", member: "Hello", to: "org.freedesktop.DBus" })?
+    bus.name = hello.text(0)
+    bus.name.len() > 0
+}
+
+pub fn Bus.close(move bus: Bus) needs { std.sys.Net, std.sys.Poll } {
+    let Bus { fd, poll, .. } = move bus
+    close_poll(move poll)
+    std.sys.Net.close_quiet(move fd)
+}
+
+fn close_poll(move poll: std.sys.Poller) needs { std.sys.Poll } { let _ = try { std.sys.Poll.close(mut poll)? } catch { _ => {} } }
+
+/// What ends a wait for the next message from another task.
+pub fn Bus.waker(mut bus: Bus) -> std.sys.Waker fails { std.sys.IoError } { bus.poll.waker(BUS_WOKEN)? }
+
+/// Waits for more to come, up to `ns` when there is one, or until woken. False when the bus is gone.
+fn Bus.listen(mut bus: Bus, ns: Option<u64>) -> bool needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let ready: Vec<std.sys.PollEvent> = []
+    let _ = std.sys.Poll.wait(mut bus.poll, mut ready, ns)?
+    if !ready.any({ e => e.token.raw == BUS_READY.raw }) { return true }
+    std.sys.Net.recv(bus.fd, mut bus.inbox)? > 0
+}
+
+/// Sends `m`, and returns the number it went out under.
+pub fn Bus.send(mut bus: Bus, move m: Message) -> u32 needs { std.sys.Net } fails { std.sys.IoError } {
+    bus.last += 1u32
+    m.serial = bus.last
+    std.sys.Net.send(bus.fd, m.write().view_of())?
+    bus.last
+}
+
+/// The next message, or nothing if none comes within `ns` or before a wake.
+pub fn Bus.next(mut bus: Bus, ns: Option<u64>) -> Option<Message> needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    if bus.take() is .Some(m) { return .Some(m) }
+    if !bus.listen(ns)? { fail std.sys.IoError { kind: .Invalid, path: "" } }
+    bus.take()
+}
+
+/// The first message that has come whole.
+fn Bus.take(mut bus: Bus) -> Option<Message> {
+    let (m, len) = read_message(bus.inbox.view_of())?
+    bus.inbox.consume(len)
+    .Some(m)
+}
+
+/// Sends `m` and waits for its answer. What else comes meanwhile is dropped, so this is for the
+/// start, before anyone knows of this app.
+pub fn Bus.ask(mut bus: Bus, move m: Message) -> Message needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let serial = bus.send(move m)?
+    let until = std.sys.Clock.now() + 2 * SECOND
+    while std.sys.Clock.now() < until {
+        if bus.next(.Some(200 * MILLI))? is .Some(answer) { if answer.answers == serial { return answer } }
+    }
+    fail std.sys.IoError { kind: .Invalid, path: "" }
+}

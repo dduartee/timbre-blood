@@ -1,0 +1,21 @@
+/// Timbre: a Spotify desktop client, built to try out Blood's UI framework.
+Package {
+    name: "timbre"
+    entry: "timbre.main"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+        Dep { name: "ui.tokens" }
+        Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "image" }
+        Dep { name: "svg" }
+        Dep { name: "tar" }
+        Dep { name: "toml" }
+    ]
+    // `app/wake.blood` wakes the window from another task.
+    ffi: Ffi { symbols: ["blood_ui_post_event"] }
+    batches: [
+        Batch { name: "timbre", include: ["app/*.blood"], exclude: ["app/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["app/*_tests.blood"] }
+    ]
+}

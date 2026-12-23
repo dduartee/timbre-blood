@@ -1,0 +1,52 @@
+namespace timbre.desktop_tests
+
+fn call(iface: str, member: str, args: Vec<timbre.Arg>) -> timbre.Message {
+    timbre.Message { kind: .Call, serial: 7u32, path: "/org/mpris/MediaPlayer2", iface: iface.clone(), member: member.clone(), from: ":1.9", args: args.clone() }
+}
+
+fn desk() -> timbre.Desk {
+    let track = timbre.Track { uri: "spotify:track:1", title: "Été", artist: "Ada", album: "Dawn", cover: "https://i.scdn.co/x", ms: 9000 }
+    timbre.Desk { track: .Some(track), playing: true, ms: 1000, at: 50_000 }
+}
+
+test "a message reads back as it was written, and half of one is waited for" {
+    let body: Vec<timbre.Arg> = [
+        .Text("Été"), .Int(-2i32), .Long(-9_000_000_000), .Real(0.5), .Flag(true), .Any([.Text("held")])
+        .List { of: "(ia{sv})", items: [.Struct([.Int(1i32), .Dict([("label", .Text("Quit"))])])] }
+    ]
+    let bytes = call("a.b", "Do", body).write()
+    assert timbre.read_message(bytes[0..bytes.len() - 1]) is .None
+    let .Some((m, len)) = timbre.read_message(bytes.view_of()) else { fail std.NotFound {} }
+    assert len == bytes.len() && m.serial == 7u32 && m.member == "Do" && m.iface == "a.b" && m.args.len() == 7
+    for i in 0..6u64 { assert m.args[i] == body[i] }
+}
+
+test "a message cut short or full of nonsense is not trusted" {
+    let bytes = call("a.b", "Do", [.Text("hello")]).write()
+    for i in 0..bytes.len() { assert timbre.read_message(bytes[0..i]) is .None }
+    for i in 16..bytes.len() {
+        bytes[i] = 255u8
+        let _ = timbre.read_message(bytes.view_of())
+    }
+}
+
+test "media keys and the bar reach the player" {
+    let player = "org.mpris.MediaPlayer2.Player"
+    let d = desk()
+    let .Some((next, _)) = d.answer(call(player, "Next", []), 50_000) else { fail std.NotFound {} }
+    assert next[0] is .Skip { forward } && forward
+    let .Some((play, _)) = d.answer(call(player, "Play", []), 50_000) else { fail std.NotFound {} }
+    assert play.len() == 0
+    let .Some((_, position)) = d.answer(call("org.freedesktop.DBus.Properties", "Get", [.Text(player.clone()), .Text("Position")]), 52_000) else { fail std.NotFound {} }
+    assert position[0] == timbre.Arg.Any([.Long(3_000_000)])
+    let .Some((repeat, _)) = d.answer(call("org.freedesktop.DBus.Properties", "Set", [.Text(player.clone()), .Text("LoopStatus"), .Any([.Text("Track")])]), 50_000) else { fail std.NotFound {} }
+    assert repeat.len() == 2
+    assert d.answer(call(player, "Dance", []), 50_000) is .None
+}
+
+test "the desktop is told of a jump in the song but not of time passing" {
+    let d = desk()
+    assert (timbre.Desk { ms: 3000, at: 52_000, ..d.clone() }).differs(d) == (false, false)
+    assert (timbre.Desk { ms: 8000, at: 52_000, ..d.clone() }).differs(d) == (false, true)
+    assert (timbre.Desk { playing: false, ..d.clone() }).differs(d) == (true, false)
+}

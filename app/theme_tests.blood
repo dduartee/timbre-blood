@@ -1,0 +1,29 @@
+namespace timbre.theme_tests
+
+test "an Omarchy theme sets the colors, and missing roles are mixed from the ones it has" {
+    let p = timbre.Palette.parse("background = \"#282828\"\nforeground = \"#d4be98\"\naccent = \"#7daea3\"\nmuted = \"#282828\"\n")
+    assert p.accent == ui.Color.from_rgb(0x7daea3, 1.0) && p.text == ui.Color.from_rgb(0xd4be98, 1.0)
+    // A muted color equal to the background is moved until it can be read.
+    assert p.muted.r > p.bg.r + 0.05
+}
+
+test "a broken theme file falls back to the standard dark colors" {
+    let p = timbre.Palette.parse("background = ")
+    assert p.accent == ui.Color.from_rgb(0x1ED760, 1.0) && p.text == ui.Color.from_rgb(0xFFFFFF, 1.0)
+}
+
+test "the album look takes the song's colors, and keeps them until the next song's cover is here" {
+    let s = timbre.State { theme: timbre.Palette.parse(""), desktop: timbre.Palette.parse("") }
+    s.prefs.look = .AlbumArt
+    let red = timbre.Tones { back: 0x201010, text: 0xFFFFFF, accent: 0xFF8080 }
+    s.covers.insert("red", timbre.Cover { image: ui.ImageId { raw: 1 }, ratio: 1.0, tones: red })
+    let worn = s.outfit(timbre.Outfit { look: .AlbumArt })
+    assert worn.tones is .None
+    s.now.track = .Some(timbre.Track { uri: "1", title: "One", artist: "Ada", album: "Dawn", album_id: "a", ms: 1000, cover: "red" })
+    worn = s.outfit(worn)
+    assert worn.tones == .Some(red)
+    s.now.track = .Some(timbre.Track { uri: "2", title: "Two", artist: "Ada", album: "Dawn", album_id: "a", ms: 1000, cover: "blue" })
+    assert s.outfit(worn).tones == .Some(red)
+    s.prefs.look = .Midnight
+    assert s.outfit(worn).tones is .None
+}

@@ -1,0 +1,652 @@
+/// The menus and popups: what is in them, and how they are drawn.
+namespace timbre
+
+const ITEM: f32 = 26.0
+const RULE: f32 = 9.0
+/// How wide a menu is.
+const MENU: f32 = 220.0
+
+// What is in each menu
+
+fn item(label: str, glyph: str, move msg: Msg) -> Entry { .Item { label: label.clone(), glyph: glyph.clone(), tint: .Secondary, msg: move msg, on: false } }
+fn lit(label: str, glyph: str, move msg: Msg) -> Entry { .Item { label: label.clone(), glyph: glyph.clone(), tint: .Accent, msg: move msg, on: false } }
+fn danger(label: str, glyph: str, move msg: Msg) -> Entry { .Item { label: label.clone(), glyph: glyph.clone(), tint: .Danger, msg: move msg, on: false } }
+/// One of several, with a check when it is the one.
+fn choice(label: str, glyph: str, on: bool, move msg: Msg) -> Entry { .Item { label: label.clone(), glyph: glyph.clone(), tint: .Secondary, msg: move msg, on } }
+
+/// The lines of the menu `of`, or none for a popup that is more than a menu. Without an account
+/// they are only what can be done without one.
+pub fn State.entries(s: State, of: Popup) -> Vec<Entry> {
+    let all = s.all_entries(of)
+    if !s.guest() { return all }
+    let out: Vec<Entry> = []
+    for e in all {
+        if e is .Item { msg, .. } && msg.wants() is .Some(_) { continue }
+        // What was between two lines may be gone.
+        if e is .Rule && (out.len() == 0 || out[out.len() - 1] is .Rule) { continue }
+        out.push(e.clone())
+    }
+    if out.len() > 0 && out[out.len() - 1] is .Rule { let _ = out.try_pop() }
+    out
+}
+
+fn State.all_entries(s: State, of: Popup) -> Vec<Entry> {
+    match of {
+        .Track { track, from, queued } => s.track_entries(track, from, queued)
+        .Now => s.now_entries()
+        .NowMore => s.more_entries(false)
+        .SongMore => s.more_entries(true)
+        .Card(card) => s.card_entries(card)
+        .List(card) => s.list_entries(card)
+        .Chosen => s.chosen_entries()
+        .Folders(card) => s.folder_entries(card)
+        .Section(section) => s.section_entries(section)
+        .Shelf(shelf) => s.shelf_entries(shelf)
+        .Page => s.page_entries()
+        .Looks => [choice(s.look_name(look), "theme", s.prefs.look == look, .SetLook(look)) for look in LOOKS]
+        .New => [item("New playlist", "playlist", s.over(.Name(.Playlist([])))), item("New folder", "folder", s.over(.Name(.Folder(.None))))]
+        .Sort => [choice(sort.title(), "", s.prefs.sort == sort, .SortBy(sort)) for sort in [Sort.Recent, Sort.Name, Sort.Count]]
+        .Group => {
+            let out: Vec<Entry> = []
+            for group in [Group.All, Group.Kinds, Group.Playlists, Group.Folders, Group.Albums, Group.Artists, Group.Podcasts] {
+                // The first two show everything, and the rest one kind of thing.
+                if group is .Playlists { out.push(.Rule) }
+                out.push(choice(group.title(), "", s.prefs.group == group, .GroupBy(group)))
+            }
+            out
+        }
+        _ => []
+    }
+}
+
+pub const LOOKS: [Look; 5] = [.Omarchy, .AlbumArt, .SpotifyDark, .Daylight, .Midnight]
+
+/// What the theme is called: the desktop's by its own name too.
+fn State.look_name(s: State, look: Look) -> str { if look is .Omarchy && s.desktop_name.len() > 0 { "Omarchy · ${s.desktop_name}" } else { look.title() } }
+
+/// Opens `of` where the open menu is.
+fn State.over(s: State, move of: Popup) -> Msg {
+    let .Some(m) = s.menu else { return .ClosePopup }
+    .Popup(Menu { of: move of, x: m.x, y: m.y, w: m.w, h: m.h })
+}
+
+fn State.like_entry(s: State, track: Track) -> Entry {
+    let on = s.likes(track)
+    if track.is_episode() { return if on { lit("Remove from Saves", "bookmark-filled", .Like([track.clone()])) } else { item("Save Episode", "bookmark", .Like([track.clone()])) } }
+    if on { lit("Remove from Liked Songs", "heart-filled", .Like([track.clone()])) } else { item("Save to Liked Songs", "heart", .Like([track.clone()])) }
+}
+
+/// Going to the artist or podcast, and to the album.
+fn State.go_entries(s: State, mut out: Vec<Entry>, track: Track) {
+    if track.is_episode() { out.push(item("View Episode", "podcasts", .Go(.Episode(track.clone())))) }
+    if track.maker() is .Some(maker) {
+        out.push(item(
+            if track.is_episode() { "Go to Podcast" } else { "Go to Artist" }, if track.is_episode() { "podcasts" } else { "artists" },
+            .Go(.Open(maker.clone()))
+        ))
+    }
+    if track.album_card() is .Some(album) { out.push(item("Go to Album", "albums", .Go(.Open(album.clone())))) }
+}
+
+fn link_entries(mut out: Vec<Entry>, uri: str, move copy: Msg) {
+    let link = web_link(uri)
+    if link.len() == 0 { return }
+    out.push(.Rule)
+    out.push(item("Copy ${site(uri)} Link", "copy", move copy))
+    out.push(item("Open in ${site(uri)}", "external", .OpenLink(move link)))
+}
+
+fn State.track_entries(s: State, track: Track, from: Option<(Rows, u64)>, queued: Option<u64>) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    if queued is .Some(i) {
+        out.push(item("Play Now", "play", .PlayQueued(i)))
+        out.push(item("Move to Top", "play-next", .QueueFirst(i)))
+        out.push(danger("Remove from Queue", "trash", .Unqueue(i)))
+        out.push(.Rule)
+    } else {
+        let current = s.is_current(track)
+        let play = if current { Msg.TogglePlay } else if from is .Some((of, at)) { Msg.PlayRow { of, at } } else { Msg.Play { list: [track.clone()], at: 0, context: "" } }
+        out.push(if current && s.now.playing { item("Pause", "pause", .TogglePlay) } else { item("Play", "play", move play) })
+        out.push(item("Play Next", "play-next", .PlayNext(track.clone())))
+        out.push(item("Add to Queue", "queue-add", .Enqueue([track.clone()])))
+    }
+    if !track.is_episode() { out.push(item("Add to Playlist", "playlist-add", s.over(.AddTo([track.clone()])))) }
+    if queued is .None { out.push(.Rule) }
+    out.push(s.like_entry(track))
+    s.go_entries(mut out, track)
+    if from is .Some((.Open, _)) && s.own_playlist() is .Some(list) && queued is .None {
+        out.push(danger("Remove from this Playlist", "trash", .RemoveFrom { playlist: list.clone(), uris: [track.uri.clone()] }))
+    }
+    if web_link(track.uri).len() > 0 { link_entries(mut out, track.uri, .CopyLink(track.clone())) } else {
+        out.push(.Rule)
+        out.push(item("Copy Song Title", "copy", .CopyLink(track.clone())))
+    }
+    if from is .Some((.Open, _)) && s.artist() is .None && !s.lists_episodes() {
+        out.push(.Rule)
+        out.push(if s.chosen.contains(track.uri) { lit("Deselect Track", "check", .Choose(track.uri.clone())) } else { item("Select Track", "check", .Choose(track.uri.clone())) })
+        if s.chosen.len() > 0 { out.push(item("Clear Selection", "minus", .ChooseNone)) }
+    }
+    out
+}
+
+fn State.now_entries(s: State) -> Vec<Entry> {
+    let out: Vec<Entry> = [
+        if s.now.playing { item("Pause", "pause", .TogglePlay) } else { item("Play", "play", .TogglePlay) }
+        item(if s.place is .Song && s.docked { "Hide Lyrics" } else { "Show Lyrics" }, "lyrics", .ShowSong { lyrics: true })
+        item(if s.show_queue { "Hide Queue" } else { "Show Queue" }, "queue", .ToggleQueue)
+    ]
+    let .Some(track) = s.now.track else { return out }
+    out.push(.Rule)
+    if !track.is_episode() { out.push(item("Add to Playlist", "playlist-add", s.over(.AddTo([track.clone()])))) }
+    out.push(s.like_entry(track))
+    s.go_entries(mut out, track)
+    link_entries(mut out, track.uri, .CopyLink(track.clone()))
+    if web_link(track.uri).len() == 0 {
+        out.push(.Rule)
+        out.push(item("Copy Song Title", "copy", .CopyLink(track.clone())))
+    }
+    out
+}
+
+/// More for what is playing, from the player under the page or from the song's own page.
+fn State.more_entries(s: State, on_song: bool) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    if !on_song { out.push(item("Song Info", "song-info", .ShowSong { lyrics: false })) }
+    let .Some(track) = s.now.track else { return out }
+    out.push(item("Play Next", "play-next", .PlayNext(track.clone())))
+    if !on_song { out.push(item("Add to Queue", "queue-add", .Enqueue([track.clone()]))) }
+    s.go_entries(mut out, track)
+    if on_song {
+        let link = web_link(track.uri)
+        if link.len() > 0 { out.push(item("Open in ${site(track.uri)}", "external", .OpenLink(move link))) }
+        out.push(item("Close Song Info", "close", .Back))
+    } else { link_entries(mut out, track.uri, .CopyLink(track.clone())) }
+    out
+}
+
+fn State.pin_entry(s: State, card: Card) -> Entry {
+    if s.prefs.is_pinned(card) {
+        lit("Unpin from Library", "pin-tilt", .TogglePin(card.clone()))
+    } else {
+        item("Pin to Library", "pin-tilt", .TogglePin(card.clone()))
+    }
+}
+
+fn State.card_entries(s: State, card: Card) -> Vec<Entry> {
+    let (word, glyph) = match card.kind {
+        .Playlist => ("Playlist", "playlist"), .Album => ("Album", "albums"), .Artist => ("Artist", "artists"), .Show => ("Podcast", "podcasts")
+        .Folder => ("Folder", "folder"), .Liked => ("Liked Songs", "heart"), .Episodes => ("Saves", "bookmark"), .Repeat => ("On Repeat", "repeat")
+    }
+    let out: Vec<Entry> = [item("Open ${word}", glyph, .Go(.Open(card.clone())))]
+    if s.can_play(card) {
+        let playing = s.plays(card)
+        out.push(item(if playing { "Pause" } else { "Play ${word}" }, if playing { "pause" } else { "play" }, .PlayCard(card.clone())))
+    }
+    if card.kind is .Show { out.push(if s.saved(card) { lit("Unfollow Podcast", "check", .LikeCard(card.clone())) } else { item("Follow Podcast", "plus", .LikeCard(card.clone())) }) }
+    if card.kind is .Album { out.push(if s.saved(card) { lit("Remove from Library", "check", .LikeCard(card.clone())) } else { item("Save to Library", "playlist-add", .LikeCard(card.clone())) }) }
+    out.push(.Rule)
+    out.push(s.pin_entry(card))
+    if card.kind is .Playlist {
+        out.push(item("Folders", "folder", s.over(.Folders(card.clone()))))
+        if s.place is .Open(open) { if open.kind is .Folder { out.push(item("Remove from Folder", "minus", .ToggleFolder { folder: open.id.clone(), card: card.clone() })) } }
+    }
+    link_entries(mut out, card.uri(), .CopyCard(card.clone()))
+    if card.kind is .Playlist && s.saved(card) {
+        out.push(.Rule)
+        out.push(danger("Remove from Library", "trash", .LikeCard(card.clone())))
+    }
+    if card.kind is .Folder {
+        out.push(.Rule)
+        out.push(danger("Delete Folder", "trash", .DeleteFolder(card.id.clone())))
+    }
+    out
+}
+
+fn State.list_entries(s: State, card: Card) -> Vec<Entry> {
+    let playing = s.plays(card)
+    let out: Vec<Entry> = []
+    let on = s.saved(card)
+    if !(card.kind is .Show) { out.push(item(if playing { "Pause" } else { "Play" }, if playing { "pause" } else { "play" }, .PlayOpen)) }
+    match card.kind {
+        .Artist => {
+            out.push(item("Add top songs to queue", "queue-add", .EnqueueOpen))
+            out.push(if on { lit("Unfollow artist", "heart-filled", .LikeCard(card.clone())) } else { item("Follow artist", "heart", .LikeCard(card.clone())) })
+            out.push(s.pin_entry(card))
+        }
+        .Show => {
+            out.push(if on { lit("Unfollow podcast", "check", .LikeCard(card.clone())) } else { item("Follow podcast", "plus", .LikeCard(card.clone())) })
+            out.push(s.pin_entry(card))
+        }
+        _ => {
+            out.push(item("Play shuffled", "shuffle", .ShuffleOpen))
+            out.push(item("Add to queue", "queue-add", .EnqueueOpen))
+            if s.tracks.len() > 0 { out.push(item("Select all tracks", "check", .ChooseAll)) }
+            if card.kind is .Album {
+                out.push(if on { lit("Remove from library", "check", .LikeCard(card.clone())) } else { item("Save to library", "playlist-add", .LikeCard(card.clone())) })
+                if s.tracks.len() > 0 { if s.tracks[0].maker() is .Some(artist) { out.push(item("Go to artist", "artists", .Go(.Open(artist.clone())))) } }
+            }
+            if card.kind is .Playlist { out.push(item("Folders", "folder", s.over(.Folders(card.clone())))) }
+            if !(card.kind is .Repeat) { out.push(s.pin_entry(card)) }
+            if card.kind is .Playlist && on {
+                out.push(.Rule)
+                out.push(danger("Remove from library", "trash", .LikeCard(card.clone())))
+            }
+        }
+    }
+    link_entries(mut out, card.uri(), .CopyCard(card.clone()))
+    out
+}
+
+fn State.chosen_entries(s: State) -> Vec<Entry> {
+    let out: Vec<Entry> = [item("Select all tracks", "check", .ChooseAll), item("Clear selection", "minus", .ChooseNone)]
+    if s.own_playlist() is .Some(list) {
+        out.push(.Rule)
+        out.push(danger("Remove from playlist", "trash", .RemoveFrom { playlist: list.clone(), uris: s.chosen.clone() }))
+    }
+    out
+}
+
+fn State.folder_entries(s: State, card: Card) -> Vec<Entry> {
+    let out: Vec<Entry> = [lit("New Folder", "plus", s.over(.Name(.Folder(.Some(card.clone())))))]
+    if s.prefs.folders.len() > 0 { out.push(.Rule) }
+    for f in s.prefs.folders { out.push(choice(f.name, "folder", f.lists.contains(card.id), .ToggleFolder { folder: f.id.clone(), card: card.clone() })) }
+    out
+}
+
+fn State.section_entries(s: State, section: Section) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    if section is .Liked {
+        out.push(s.pin_entry(liked_card()))
+        out.push(.Rule)
+    }
+    if section is .Playlists {
+        out.push(lit("New Playlist", "plus", s.over(.Name(.Playlist([])))))
+        out.push(item("View All in Library", "playlist", .GroupBy(.Playlists)))
+        out.push(.Rule)
+    }
+    if s.prefs.sections.len() == 0 || s.prefs.sections[0] != section { out.push(item("Move Up", "chevron-up", .MoveSection { section, by: 0 - 1 })) }
+    if s.prefs.sections.len() > 0 && s.prefs.sections[s.prefs.sections.len() - 1] != section { out.push(item("Move Down", "chevron-down", .MoveSection { section, by: 1 })) }
+    out.push(.Rule)
+    out.push(item("Reset Sidebar Order", "refresh", .ResetSections))
+    out
+}
+
+fn State.shelf_entries(s: State, shelf: Shelf) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    if s.shelf_place(shelf) is .Some(place) { out.push(item("Show all", "arrow-right", .Go(place.clone()))) }
+    let pinned = s.prefs.shelves.any { p => p.shelf == shelf && p.pinned }
+    out.push(if pinned { lit("Unpin section", "pin", .PinShelf(shelf)) } else { item("Pin to top", "pin", .PinShelf(shelf)) })
+    out.push(item("Hide section", "eye-off", .HideShelf(shelf)))
+    out
+}
+
+/// The page with all that a shelf of the home page shows some of.
+fn State.shelf_place(s: State, shelf: Shelf) -> Option<Place> {
+    match shelf {
+        .Repeat => .Some(.Open(Card { kind: .Repeat, id: "", title: "On Repeat", sub: "" }))
+        .Artists => .Some(.Shelf(.Artist))
+        .Playlists => .Some(.Shelf(.Playlist))
+        .Albums => .Some(.Shelf(.Album))
+        .Latest => .Some(.Shelf(.Show))
+        _ => .None
+    }
+}
+
+fn State.page_entries(s: State) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    if s.back.len() > 0 { out.push(item("Back", "chevron-left", .Back)) }
+    if s.forward.len() > 0 { out.push(item("Forward", "chevron-right", .Forward)) }
+    if out.len() > 0 { out.push(.Rule) }
+    out.push(if s.now.playing { item("Pause", "pause", .TogglePlay) } else { item("Play", "play", .TogglePlay) })
+    out.push(item("Next Track", "next", .Skip { forward: true }))
+    out.push(item("Previous Track", "previous", .Skip { forward: false }))
+    out.push(.Rule)
+    out.push(item("Appearance", "theme", s.over(.Looks)))
+    out.push(item("Settings", "settings", .Go(.Settings)))
+    out
+}
+
+fn liked_card() -> Card { Card { kind: .Liked, id: "", title: "Liked Songs", sub: "Saved songs" } }
+
+// How they are drawn
+
+fn Entry.height(e: Entry) -> f32 { match e { .Rule => RULE, .Title(_) => 30.0, _ => ITEM } }
+
+/// How big a popup is.
+fn State.popup_size(s: State, of: Popup) -> (f32, f32) {
+    let (w, h): (f32, f32) = match of {
+        .AddTo(_) => (276.0, clamp(160.0 + 32.0 * (s.playlists.len() + s.prefs.folders.len()).to_f32(), 230.0, 392.0))
+        .Pick(_) => (276.0, 330.0)
+        .Name(_) => (250.0, 84.0)
+        .HomeFeed => (316.0, 90.0 + 38.0 * s.prefs.shelves.len().to_f32())
+        .Devices => (310.0, 12.0 + 36.0 + (if s.guest() { 44.0 } else { 44.0 * (1.0 + s.others().len().to_f32()) }))
+        .Volume => (210.0, 46.0)
+        _ => {
+            let tall: f32 = 12.0
+            for e in s.entries(of) { tall += e.height() }
+            (if of is .Sort | .Group { 168.0 } else { MENU }, tall)
+        }
+    }
+    (w, std.num.min<f32>(h, s.h - 16.0))
+}
+
+/// Draws the open popup beside what opened it: under it in the top half of the window, over it in
+/// the bottom half, and always inside.
+fn popup(s: State, menu: Menu, mut v: ui.View<Msg>) {
+    let p = s.theme
+    let (w, h) = s.popup_size(menu.of)
+    let x = clamp(if menu.x > s.w / 2.0 && menu.w > 0.0 { menu.x + menu.w - w } else { menu.x }, 8.0, s.w - w - 8.0)
+    let over = menu.w > 0.0 && menu.y > s.h / 2.0
+    let y = clamp(if over { menu.y - h - 10.0 } else if menu.w > 0.0 { menu.y + menu.h + 6.0 } else { menu.y }, 8.0, s.h - h - 8.0)
+    v.stack("popup", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
+        v.rect("away", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.on_click(.ClosePopup)
+        v.col("place", ui.Box { h: .Fill }) { mut v =>
+            v.spacer("above", .Fill, .Fixed(y))
+            v.row("across", ui.Box { h: .Hug }) { mut v =>
+                v.spacer("before", .Fixed(x), .Fixed(1.0))
+                let panel = v.style(ui.Style {
+                    bg: .Some(p.surface), border_w: 1.0, border: .Some(p.track), radius: s.theme.round
+                    shadow_blur: 32.0, shadow_dy: 12.0, shadow_alpha: 0.5, fade_enter: true, enter_dy: if over { 6.0 } else { 0.0 - 6.0 }
+                })
+                v.col("panel", ui.Box { w: .Fixed(w), h: .Fixed(h), pad: ui.Insets.all(6.0), style: panel }) { mut v =>
+                    match menu.of {
+                        .AddTo(_) => add_panel(s, mut v)
+                        .Pick(folder) => pick_panel(s, folder, mut v)
+                        .Name(what) => name_panel(s, what, mut v)
+                        .HomeFeed => feed_panel(s, mut v)
+                        .Devices => device_menu(s, mut v)
+                        .Volume => volume_panel(s, mut v)
+                        _ => {
+                            let lines = s.entries(menu.of)
+                            v.scroll("lines", ui.Box { h: .Fill }) { mut v => for i in 0..lines.len() { menu_line(s, mut v, i, lines[i]) } }
+                        }
+                    }
+                }
+                // Clicks between the buttons of a popup don't close it.
+                v.on_input { move e => if e.kind is .Down { .. } { .Take } else { .Pass } }
+            }
+        }
+    }
+}
+
+fn menu_line(s: State, mut v: ui.View<Msg>, i: u64, e: Entry) {
+    match e {
+        .Rule => v.col_ix(i, ui.Box { h: .Fixed(RULE), justify: .Center }) { mut v => rule(s, mut v, "line") }
+        .Title(text) => menu_title(s, mut v, text, 30.0)
+        .Note(text) => v.row_ix(i, ui.Box { h: .Fixed(ITEM), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => line(mut v, "text", text, s.plain(12.5)) }
+        .Item { label, glyph, tint, msg, on } => menu_item(s, mut v, label, glyph, tint, on, msg.clone())
+    }
+}
+
+fn menu_title(s: State, mut v: ui.View<Msg>, text: str, height: f32) {
+    v.row("title", ui.Box { h: .Fixed(height), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => line(mut v, "text", text, s.strong(13.0)) }
+}
+
+fn menu_item(s: State, mut v: ui.View<Msg>, label: str, glyph: str, tint: Tint, on: bool, move msg: Msg) {
+    let p = s.theme
+    let style = v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover), pressed_bg: .Some(p.pressed) })
+    v.row(label, ui.Box { h: .Fixed(ITEM), gap: 10.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style }) { mut v =>
+        v.on_click(move msg)
+        if glyph.len() > 0 { icon(s, mut v, "icon", glyph, tint, 16.0) }
+        line(mut v, "label", label, type(13.0, REGULAR, if tint is .Danger { p.danger } else if on { p.accent } else { p.text }))
+        if on { icon(s, mut v, "on", "check", .Accent, 14.0) }
+    }
+}
+
+// Naming
+
+/// Where a popup's name field is.
+pub fn name_id() -> ui.Id { panel_id(["name", "field"]) }
+/// Where the new playlist's name goes in the list of playlists.
+pub fn made_id() -> ui.Id { panel_id(["making", "field"]) }
+
+/// What lies around an open popup.
+pub fn away_id() -> ui.Id { ui.Id.root().child("window").child("popup").child("away") }
+
+priv fn panel_id(rest: [str]) -> ui.Id {
+    let id = ui.Id.root()
+    for name in ["window", "popup", "place", "across", "panel"] { id = id.child(name) }
+    for name in rest { id = id.child(name) }
+    id
+}
+
+fn name_panel(s: State, what: Naming, mut v: ui.View<Msg>) {
+    let (title, hint) = match what { .Playlist(_) => ("New playlist", "Playlist name"), .Folder(_) => ("New folder", "Folder name"), .Rename(_) => ("Rename folder", "Folder name") }
+    menu_title(s, mut v, title, 28.0)
+    name_field(s, mut v, "name", hint, s.name, .Named) { move text => .NameText(move text) }
+}
+
+/// A field whose button, or Enter, uses what is typed.
+fn name_field(s: State, mut v: ui.View<Msg>, key: str, hint: str, value: str, move done: Msg, send: |move str| -> Msg) {
+    let p = s.theme
+    v.stack(key, ui.Box { h: .Fixed(34.0) }) { mut v =>
+        let style = v.style(ui.Style {
+            pad: ui.Insets { left: 10.0, right: 36.0, top: 9.0, bottom: 9.0 }, radius: 6.0, bg: .Some(p.bg), border_w: 1.0, border: .Some(p.track)
+            caret_ink: .Some(p.accent), font: ui.Font.sized(12.5, REGULAR), color: .Some(p.text)
+        })
+        v.field("field", hint, value, ui.FieldSpec { h: .Fixed(34.0), style }) { move text => send(move text) }
+        v.on_key(.Enter, ui.Mods {}, done.clone())
+        v.on_input { move e => typing(e) }
+        v.row("over", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { right: 6.0 } }) { mut v =>
+            if value.trim().len() > 0 { icon_button(s, mut v, "Save", "check", .Accent, 24.0, 16.0, move done) }
+        }
+    }
+}
+
+// Adding to playlists
+
+fn holds(name: str, typed: str) -> bool {
+    let want = std.text.lower(typed.trim())
+    want.len() == 0 || std.text.lower(name).contains(want)
+}
+
+fn add_panel(s: State, mut v: ui.View<Msg>) {
+    let folder = s.folder(s.picked_folder)
+    v.row("head", ui.Box { h: .Fixed(30.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+        if folder is .Some(_) { icon_button(s, mut v, "Back to playlists", "chevron-left", .Secondary, 22.0, 14.0, .PickFolder("")) }
+        line(mut v, "title", if folder is .Some(f) { f.name } else { "Add to a playlist" }, s.strong(13.0))
+    }
+    search_box(s, mut v, "filter", "Search for a playlist or folder", s.name, 32.0, if s.name.len() > 0 { .Some(.PickText("")) } else { .None }) { move text => .PickText(move text) }
+    v.spacer("gap", .Fill, .Fixed(6.0))
+    if s.making { name_field(s, mut v, "making", "New playlist", s.made, .PickDone) { move text => .MadeText(move text) } } else {
+        menu_row(s, mut v, "New playlist", "plus", .None, .Making(true))
+    }
+    let lists = if folder is .Some(f) { s.in_folder(f.id) } else { s.playlists.clone() }
+    let shown: u64 = 0
+    v.scroll("lists", ui.Box { h: .Fill, pad: ui.Insets { top: 4.0 } }) { mut v =>
+        if folder is .None {
+            for f in s.prefs.folders {
+                if !holds(f.name, s.name) { continue }
+                shown += 1
+                menu_row(s, mut v, f.name, "folder", .None, .PickFolder(f.id.clone()))
+            }
+        }
+        for list in lists {
+            // Spotify lets a playlist's owner alone change it.
+            if !holds(list.title, s.name) || (s.me.len() > 0 && list.sub.len() > 0 && list.sub != s.me) { continue }
+            shown += 1
+            menu_row(s, mut v, list.title, "playlist", .Some(s.picked.contains(list.id)), .PickList(list.id.clone()))
+        }
+        if shown == 0 {
+            v.row("none", ui.Box { pad: ui.Insets.all(8.0) }) { mut v =>
+                v.text(
+                    "text",
+                    if s.name.len() > 0 { "No matching playlists" } else if folder is .Some(_) { "No playlists in this folder" } else { "No playlists yet" },
+                    v.style(s.plain(12.0))
+                )
+            }
+        }
+    }
+    v.row("foot", ui.Box { h: .Fixed(40.0), gap: 8.0, align: .End, justify: .End, pad: ui.Insets.all(4.0) }) { mut v =>
+        let ready = s.picked.len() > 0 || (s.making && s.made.trim().len() > 0)
+        text_button(s, mut v, "Cancel", false, true, .ClosePopup)
+        text_button(s, mut v, "Done", true, ready, .PickDone)
+    }
+}
+
+/// A small button of words alone.
+fn text_button(s: State, mut v: ui.View<Msg>, label: str, main: bool, on: bool, move msg: Msg) {
+    let p = s.theme
+    let style = v.style(ui.Style {
+        radius: 6.0, bg: .Some(if main { p.accent } else { ui.Color.clear() })
+        hover_bg: .Some(if !on { if main { p.accent } else { ui.Color.clear() } } else if main { p.accent_hover } else { p.hover })
+        opacity: if on { 1.0 } else { 0.45 }
+    })
+    v.row(label, ui.Box { w: .Hug, h: .Fixed(30.0), align: .Center, pad: ui.Insets.xy(14.0, 0.0), style }) { mut v =>
+        if on { v.on_click(move msg) }
+        v.text("label", label, v.style(type(12.5, SEMIBOLD, if main { p.on_accent } else { p.secondary })))
+    }
+}
+
+/// A row of a list to pick from. `on` is whether it is picked, for those that can be.
+fn menu_row(s: State, mut v: ui.View<Msg>, label: str, glyph: str, on: Option<bool>, move msg: Msg) {
+    let p = s.theme
+    let style = v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover) })
+    v.row(label, ui.Box { h: .Fixed(32.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style }) { mut v =>
+        v.on_click(move msg)
+        icon(s, mut v, "icon", glyph, .Secondary, 15.0)
+        line(mut v, "label", label, type(13.0, MEDIUM, p.text))
+        if on is .Some(picked) {
+            if picked {
+                tick(s, mut v, "mark", 16.0)
+            } else {
+                v.rect(
+                    "mark",
+                    ui.Box {
+                        w: .Fixed(16.0), h: .Fixed(16.0)
+                        style: v.style(ui.Style { corners: .Circle, border_w: 1.5, border: .Some(p.track) })
+                    }
+                )
+            }
+        } else if glyph == "folder" { icon(s, mut v, "open", "chevron-right", .Secondary, 14.0) }
+    }
+}
+
+/// What a folder holds or, with no folder, what is pinned.
+fn pick_panel(s: State, folder: Option<str>, mut v: ui.View<Msg>) {
+    menu_title(s, mut v, if folder is .Some(_) { "Playlists in folder" } else { "Pin from your library" }, 30.0)
+    search_box(
+        s, mut v, "filter", if folder is .Some(_) { "Search playlists" } else { "Search your library" }, s.name, 32.0,
+        if s.name.len() > 0 { .Some(.PickText("")) } else { .None }
+    ) { move text => .PickText(move text) }
+    v.scroll("lists", ui.Box { h: .Fill, pad: ui.Insets { top: 6.0 } }) { mut v =>
+        let shown: u64 = 0
+        if folder is .Some(id) {
+            let held: Vec<str> = if s.folder(id) is .Some(f) { f.lists.clone() } else { [] }
+            for list in s.playlists {
+                if !holds(list.title, s.name) { continue }
+                shown += 1
+                menu_row(s, mut v, list.title, "playlist", .Some(held.contains(list.id)), .ToggleFolder { folder: id.clone(), card: list.clone() })
+            }
+        } else {
+            for (i, list) in [(0u64, s.playlists.view_of()), (1u64, s.albums.view_of()), (2u64, s.artists.view_of()), (3u64, s.shows.view_of())] {
+                v.col_ix(i, ui.Box {}) { mut v =>
+                    for card in list {
+                        if !holds(card.title, s.name) || shown > 80 { continue }
+                        shown += 1
+                        menu_row(s, mut v, card.title, card.kind.glyph(), .Some(s.prefs.is_pinned(card)), .TogglePin(card.clone()))
+                    }
+                }
+            }
+        }
+        if shown == 0 {
+            v.row("none", ui.Box { pad: ui.Insets.all(8.0) }) { mut v =>
+                v.text(
+                    "text", if folder is .Some(_) { "No matching playlists" } else { "Nothing in your library matches" },
+                    v.style(s.plain(12.0))
+                )
+            }
+        }
+    }
+}
+
+// The home page
+
+/// The home page's shelves, to pin, hide or drag into another order.
+fn feed_panel(s: State, mut v: ui.View<Msg>) {
+    menu_title(s, mut v, "Customize feed", 30.0)
+    menu_row(s, mut v, "Select from Library", "plus", .None, s.over(.Pick(.None)))
+    v.col("gap", ui.Box { h: .Fixed(RULE), justify: .Center }) { mut v => rule(s, mut v, "line") }
+    let shelves = s.shelves()
+    let keys = [prefs.shelf.title() for prefs in shelves]
+    let heights: Vec<f32> = [38.0 for _k in keys]
+    reorder(s, mut v, .Shelf, keys.view_of(), heights.view_of(), 0.0, 0.0) { mut v, i => shelf_row(s, mut v, i, shelves[i].shelf, shelves[i].pinned, shelves[i].hidden) }
+}
+
+fn shelf_row(s: State, mut v: ui.View<Msg>, i: u64, shelf: Shelf, pinned: bool, hidden: bool) {
+    let p = s.theme
+    let style = v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(s.hover()) })
+    v.row("shelf", ui.Box { h: .Fixed(38.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0), style }) { mut v =>
+        v.on_drag { e => .Some(dragged(e, .Shelf, i)) }
+        icon_button(s, mut v, if pinned { "Unpin section" } else { "Pin to top" }, "pin", if pinned { .Accent } else { .Secondary }, 28.0, 14.0, .PinShelf(shelf))
+        line(mut v, "title", shelf.title(), type(13.0, MEDIUM, if hidden { p.muted } else { p.text }))
+        icon(s, mut v, "grip", "grip", .Muted, 14.0)
+        icon_button(s, mut v, if hidden { "Show section" } else { "Hide section" }, if hidden { "eye-off" } else { "eye" }, .Secondary, 28.0, 16.0, .HideShelf(shelf))
+    }
+}
+
+// Devices and volume
+
+/// The devices other than this computer, which has a row of its own.
+fn State.others(s: State) -> Vec<Device> { [d.clone() for d in s.devices if d.name != HERE] }
+
+fn device_menu(s: State, mut v: ui.View<Msg>) {
+    let p = s.theme
+    v.row("head", ui.Box { h: .Fixed(36.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        line(mut v, "title", "Connect to a device", s.strong(13.5))
+        if s.speaker.active && s.now.quality.len() > 0 {
+            let lossless = s.now.quality.starts_with("Lossless")
+            let style = v.style(ui.Style {
+                radius: 6.0, bg: .Some(if lossless { p.accent.with_alpha(0.14) } else { p.hover }), border_w: 1.0
+                border: .Some(if lossless { p.accent.with_alpha(0.4) } else { p.track })
+            })
+            v.row("quality", ui.Box { w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style }) { mut v =>
+                v.text("text", s.now.quality, v.style(type(10.5, SEMIBOLD, if lossless { p.accent } else { p.secondary })))
+            }
+        }
+    }
+    if s.guest() {
+        v.row("none", ui.Box { pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            v.text_box("text", "Connect Spotify to play on this computer, your phone or speakers.", .Fill, .Fixed(38.0), v.style(s.plain(12.5)))
+        }
+        return
+    }
+    let ready = s.speaker.phase is .Ready
+    let about = match s.speaker.phase {
+        .Ready => if s.speaker.active { "Playing here" } else { HERE }, .Downloading | .Starting => "Getting ready…",
+        .Pairing => "Finish setting up", .Off => "Off", _ => "Set up"
+    }
+    device_row(s, mut v, "here", "This computer", about, "local-audio", s.speaker.active, if ready { .Activate } else { .Go(.Settings) })
+    for d in s.others() {
+        let on = !s.speaker.active && d.name == s.now.device
+        device_row(s, mut v, d.id, d.name, if on { "Playing here" } else { d.kind }, "devices", on, .Transfer(d.id.clone()))
+    }
+}
+
+fn device_row(s: State, mut v: ui.View<Msg>, key: str, name: str, about: str, glyph: str, on: bool, move msg: Msg) {
+    let p = s.theme
+    let style = v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover) })
+    v.row(key, ui.Box { h: .Fixed(44.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style }) { mut v =>
+        v.on_click(move msg)
+        icon(s, mut v, "icon", glyph, if on { .Accent } else { .Text }, 18.0)
+        v.col("text", ui.Box { gap: 2.0 }) { mut v =>
+            line(mut v, "name", name, type(13.0, MEDIUM, if on { p.accent } else { p.text }))
+            line(mut v, "kind", about, type(11.5, REGULAR, if on { p.accent } else { p.muted }))
+        }
+        if on { v.rect("dot", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(p.accent) }) }) }
+    }
+}
+
+fn volume_panel(s: State, mut v: ui.View<Msg>) {
+    v.row("volume", ui.Box { h: .Fill, gap: 10.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+        let muted = s.now.volume == 0
+        icon_button(s, mut v, if muted { "Unmute" } else { "Mute" }, if muted { "volume_mute" } else { "volume" }, .Text, 28.0, 16.0, .ToggleMute)
+        slider(s, mut v, "level", "Volume level", 104.0, s.now.volume.to_f32() / 100.0, false, true) { at, done => if done { .DropVolume(at) } else { .SetVolume(at) } }
+        v.text_box("percent", "${s.now.volume}%", .Fixed(34.0), .Hug, v.style(ui.Style { text_align: .Some(.Right), ..s.plain(11.5) }))
+    }
+    v.on_input { move e => volume_wheel(e) }
+}
+
+/// Turning the wheel over the volume changes it.
+fn volume_wheel(e: ui.InputEvent) -> ui.Reply<Msg> { if e.kind is .Wheel { dy, .. } { if dy == 0.0 { .Pass } else { .Send(.VolumeBy(if dy < 0.0 { 5 } else { 0 - 5 })) } } else { .Pass } }

@@ -1,0 +1,98 @@
+/// Made-up answers to stand in for an account and for Deezer, so that every screen has something on it.
+/// Only the screenshots use them.
+namespace timbre.shots
+
+/// Title, date, album, cover and length.
+const SONGS: [(str, str, str, str, u64); 24] = [
+    ("I Don't Wanna Wait", "Sep 22, 2024", "Artificial Paradise", "dont-wanna-wait", 230000),
+    ("Fire", "Oct 22, 2024", "Singles", "fire", 226000),
+    ("If I Lose Myself", "Mar 22, 2023", "Mirage", "if-i-lose-myself", 226000),
+    ("Sunshine", "Jan 10, 2022", "West Coast", "sunshine", 226000),
+    ("Secrets", "Aug 11, 2009", "Waking Up", "secrets", 226000),
+    ("Run", "Dec 05, 2021", "Human", "run", 226000),
+    ("Counting Stars", "Jun 14, 2013", "Native", "counting-stars", 257000),
+    ("I Ain't Worried", "May 13, 2022", "Top Gun: Maverick", "i-aint-worried", 148000),
+    ("Apologize", "Nov 20, 2007", "Dreaming Out Loud", "apologize", 208000),
+    ("Rescue Me", "May 17, 2019", "Oh My My", "rescue-me", 148000),
+    ("Stop and Stare", "Mar 05, 2007", "Waking Up", "secrets", 223000),
+    ("Good Life", "Nov 22, 2010", "West Coast", "sunshine", 253000),
+    ("Love Runs Out", "Apr 08, 2014", "Native", "counting-stars", 224000),
+    ("Kids", "Aug 12, 2016", "Human", "run", 232000),
+    ("Connection", "Jun 15, 2018", "Oh My My", "rescue-me", 208000),
+    ("Someday", "Jul 26, 2021", "Human", "run", 203000),
+    ("West Coast", "Feb 11, 2022", "West Coast", "sunshine", 206000),
+    ("Mirage", "Sep 23, 2022", "Mirage", "if-i-lose-myself", 186000),
+    ("All the Right Moves", "Sep 21, 2009", "Waking Up", "secrets", 238000),
+    ("Feel Again", "Aug 27, 2012", "Native", "counting-stars", 185000),
+    ("Something I Need", "Mar 22, 2013", "Native", "counting-stars", 201000),
+    ("Wherever I Go", "May 13, 2016", "Top Gun: Maverick", "i-aint-worried", 169000),
+    ("Nobody", "Feb 21, 2020", "Singles", "fire", 202000),
+    ("Hurt", "Sep 13, 2024", "Artificial Paradise", "dont-wanna-wait", 179000),
+]
+
+/// Title, year and cover, newest first.
+const ALBUMS: [(str, str, str); 8] = [
+    ("Artificial Paradise", "2024", "dont-wanna-wait"),
+    ("Human", "2021", "run"),
+    ("Top Gun: Maverick", "2022", "i-aint-worried"),
+    ("Oh My My", "2016", "rescue-me"),
+    ("Native", "2013", "counting-stars"),
+    ("Waking Up", "2009", "secrets"),
+    ("Dreaming Out Loud", "2007", "apologize"),
+    ("Singles", "2019", "fire"),
+]
+
+const BIO: str = "OneRepublic is an American pop rock band formed in Colorado Springs in 2002 by lead vocalist Ryan Tedder and guitarist Zach Filkins. Their debut single “Apologize”, remixed by Timbaland, became a worldwide hit.\nThe band has since released six studio albums, with “Counting Stars”, “Good Life” and “I Ain't Worried” among its best known songs."
+const LINES: [str; 12] = [
+    "The kettle hums a minor key"
+    "Rain is writing on the glass"
+    "I count the hours by the sea"
+    "And let the slower ones go past"
+    "Leave a light on in the hall, I'm nearly at the corner now"
+    ""
+    "Oh, we were loud, we were gold"
+    "Louder than the engines"
+    "Every story that we told"
+    "Had a better ending"
+    ""
+    "Hold on, hold on, it's only the morning"
+]
+
+fn artist() -> timbre.Card { timbre.Card { kind: .Artist, id: "one", title: "One Republic", cover: "sample:hero" } }
+
+fn about() -> timbre.About { timbre.About { summary: "American pop rock band", bio: BIO, genres: ["Pop Rock", "Pop", "Alternative Rock"] } }
+
+fn albums() -> Vec<timbre.Card> {
+    [timbre.Card { kind: .Album, id: t.clone(), title: t.clone(), sub: "One Republic", cover: "sample:${art}", year: year.clone(), group: "album" } for (t, year, art) in ALBUMS]
+}
+
+fn playlists() -> Vec<timbre.Card> {
+    [timbre.Card { kind: .Playlist, id: name.clone(), title: name.clone(), sub: "One Republic", cover: "sample:${art}", count: 8 }
+        for (name, art) in [("Top Hit 2024", "dont-wanna-wait"), ("Trending", "sunshine"), ("Discover 🍂 👍🏽 1️⃣ ❤️ 🇿🇼 Special", "apologize")]]
+}
+
+/// `cards` as Deezer would have them, which open without an account.
+fn public(cards: Vec<timbre.Card>) -> Vec<timbre.Card> { [timbre.Card { id: "dz:${c.id}", ..c.clone() } for c in cards] }
+
+fn songs() -> Vec<timbre.Track> {
+    let tracks: Vec<timbre.Track> = []
+    for i in 0..SONGS.len {
+        let (title, _, album, art, ms) = SONGS[i]
+        tracks.push(timbre.Track {
+            uri: "spotify:track:${i}", title: title.clone(), artist: "One Republic", album: album.clone(), cover: "sample:${art}", ms
+            artists: [timbre.Ref { id: "one", name: "One Republic" }], album_id: album.clone()
+        })
+    }
+    tracks
+}
+
+fn public_songs() -> Vec<timbre.Track> {
+    [timbre.Track { uri: "deezer:track:${t.title}", artists: [timbre.Ref { id: "dz:one", name: "One Republic" }], album_id: "dz:${t.album_id}", ..t.clone() } for t in songs()]
+}
+
+/// A line every four seconds for the whole song.
+fn lyrics(ms: u64) -> timbre.Lyrics {
+    let lines: Vec<timbre.LyricLine> = []
+    for i in 0..ms / 4000 { lines.push(timbre.LyricLine { ms: 1000 + i * 4000, text: LINES[i % LINES.len].clone() }) }
+    .Synced(move lines)
+}

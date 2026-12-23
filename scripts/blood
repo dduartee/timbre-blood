@@ -1,0 +1,9 @@
+#!/bin/sh
+# `blood` with this project's environment, for example: scripts/blood test app
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root" || exit 1
+export BLOOD_CC="$root/scripts/cc"
+# 0.0.19 dev builds don't link with GNU ld on the native CPU target:
+# https://github.com/anomalyco/blood/issues/282
+export BLOOD_CPU=generic
+exec "$HOME/.blood/toolchains/v0.0.19/blood" "$@"

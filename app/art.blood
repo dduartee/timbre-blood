@@ -1,0 +1,112 @@
+/// Covers and icons as pixels, ready for the GPU.
+namespace timbre
+
+pub struct Pixels { w: u64, h: u64, rgba: Vec<u8>, ratio: f32 = 1.0, tones: Tones = Tones {} }
+
+const ICONS: [str; 65] = [
+    "albums", "arrow-left", "arrow-right", "artists", "bookmark", "bookmark-filled", "check", "chevron-down", "chevron-left", "chevron-right", "chevron-up", "close",
+    "copy", "devices", "discover", "edit", "external", "eye", "eye-off", "filter", "folder", "font-size", "grip", "heart", "heart-filled", "home",
+    "keyboard", "library", "local-audio", "lyrics", "lyrics-sync", "microphone", "minus", "more", "next", "note", "pause", "pin", "pin-tilt",
+    "play", "play-next", "playlist", "playlist-add", "playlist-add-box", "plus", "podcasts", "previous", "queue", "queue-add", "refresh", "repeat",
+    "search", "settings", "shuffle", "sliders", "song-info", "sort", "spotify", "theme", "timbre", "trash", "view-grid", "view-list", "volume", "volume_mute",
+]
+/// Most icons show at 20 points or less, so this stays sharp on a 2x display.
+const ICON_PX: u64 = 64
+/// A card's cover shows at 156 points, so this is sharp on a 2x display.
+const COVER_PX: u64 = 320
+/// The artist's banner is the widest picture.
+const WIDE_PX: u64 = 1400
+/// What comes before the address of a picture that shows larger than a card.
+pub const WIDE: str = "wide:"
+
+/// What the picture at `url` is called where it shows larger than a card.
+fn wide(url: str) -> str { if url.len() > 0 { "${WIDE}${url}" } else { "" } }
+
+/// How wide the picture `url` needs to be, at most.
+pub fn widest(url: str) -> u64 { if url.starts_with(WIDE) { WIDE_PX } else { COVER_PX } }
+
+/// Every icon in white, which a tint turns into any color.
+pub fn paint_icons(assets: str) -> Vec<(str, Pixels)> needs { std.sys.Fs } {
+    let out: Vec<(str, Pixels)> = []
+    for name in ICONS {
+        let source = try { std.sys.Fs.read_text("${assets}/icons/${name}.svg")? } catch { _ => continue }
+        let drawn = try { svg.render(source.replace("currentColor", "#ffffff"), ICON_PX, ICON_PX)? } catch { _ => continue }
+        out.push((name.clone(), Pixels { w: drawn.width, h: drawn.height, rgba: move drawn.pixels }))
+    }
+    out
+}
+
+/// Draws a picture that is all shapes.
+pub fn read_drawing(source: [u8]) -> Option<Pixels> {
+    let drawn = try { svg.render(std.text.from_utf8_lossy(source), 200, 200)? } catch { _ => return .None }
+    .Some(Pixels { w: drawn.width, h: drawn.height, rgba: move drawn.pixels })
+}
+
+/// How a browse tile's picture lies in it, in points, as in the Go app. `SLEEVE_BOX` is the square
+/// that holds it with its shadow.
+pub const SLEEVE_BOX: f32 = 144.0
+const SLEEVE: f32 = 80.0
+const SLEEVE_ROUND: f32 = 5.0
+const SLEEVE_TILT: f32 = 22.0
+const SLEEVE_PX: u64 = 288
+
+/// `art` as a tilted record sleeve with a shadow. Blood can't turn a picture as it draws one.
+pub fn Pixels.sleeve(art: Pixels) -> Pixels {
+    let out: Vec<u8> = Vec.with_capacity<u8>(SLEEVE_PX * SLEEVE_PX * 4)
+    let step = SLEEVE_BOX / SLEEVE_PX.to_f32()
+    let turn = SLEEVE_TILT * std.f32.PI / 180.0
+    let (sin, cos) = (std.f32.sin(turn), std.f32.cos(turn))
+    let half = SLEEVE / 2.0
+    let side = std.num.min<u64>(art.w, art.h)
+    let (left, top) = ((art.w - side) / 2, (art.h - side) / 2)
+    for y in 0..SLEEVE_PX {
+        for x in 0..SLEEVE_PX {
+            // Each pixel is the mean of nine points, which smooths the edges and the picture.
+            let sum = [0.0f32; 3]
+            let hits: f32 = 0.0
+            for i in 0..9u64 {
+                let dx = (x.to_f32() + ((i % 3).to_f32() + 0.5) / 3.0) * step - SLEEVE_BOX / 2.0
+                let dy = (y.to_f32() + ((i / 3).to_f32() + 0.5) / 3.0) * step - SLEEVE_BOX / 2.0
+                let (u, v) = (dx * cos + dy * sin, dy * cos - dx * sin)
+                if !on_sleeve(u, v) { continue }
+                let col = left + std.num.min<u64>(((u + half) / SLEEVE * side.to_f32()).to_u64(), side - 1)
+                let row = top + std.num.min<u64>(((v + half) / SLEEVE * side.to_f32()).to_u64(), side - 1)
+                let at = (row * art.w + col) * 4
+                for c in 0..3u64 { sum[c] = sum[c] + art.rgba[at + c].to_f32() }
+                hits += 1.0
+            }
+            let cover = hits / 9.0
+            let (dx, dy) = ((x.to_f32() + 0.5) * step - SLEEVE_BOX / 2.0, (y.to_f32() + 0.5) * step - SLEEVE_BOX / 2.0)
+            let alpha = cover + (1.0 - cover) * 0.38 * shade(dx * cos + dy * sin + 2.0) * shade(dy * cos - dx * sin - 4.0)
+            // The shadow is black, so it only darkens where both show.
+            for c in 0..3u64 { out.push(if hits > 0.0 { (sum[c] / hits * cover / alpha + 0.5).to_u8() } else { 0 }) }
+            out.push((alpha * 255.0 + 0.5).to_u8())
+        }
+    }
+    Pixels { w: SLEEVE_PX, h: SLEEVE_PX, rgba: move out }
+}
+
+/// Whether a point, from the sleeve's middle and along its sides, is on it.
+fn on_sleeve(u: f32, v: f32) -> bool {
+    let (x, y) = (std.f32.abs(u) - SLEEVE / 2.0, std.f32.abs(v) - SLEEVE / 2.0)
+    if x > 0.0 || y > 0.0 { return false }
+    if x < 0.0 - SLEEVE_ROUND || y < 0.0 - SLEEVE_ROUND { return true }
+    std.f32.hypot(x + SLEEVE_ROUND, y + SLEEVE_ROUND) <= SLEEVE_ROUND
+}
+
+/// How dark the shadow is `t` points from its middle, going across.
+fn shade(t: f32) -> f32 {
+    let blur: f32 = 14.0
+    let x = clamp((SLEEVE / 2.0 + blur - std.f32.abs(t)) / (2.0 * blur), 0.0, 1.0)
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// Decodes a picture, making it no more than `most` pixels wide.
+pub fn read_cover(bytes: [u8], most: u64) -> Option<Pixels> {
+    let img = try { image.decode(bytes, image.Caps.default())? } catch { _ => return .None }
+    if img.w.to_u64() > most {
+        img = try { image.resize(img, most.to_u32(), (most * img.h.to_u64() / img.w.to_u64()).to_u32())? } catch { _ => return .None }
+    }
+    let (w, h) = (img.w.to_u64(), img.h.to_u64())
+    .Some(Pixels { w, h, ratio: w.to_f32() / h.to_f32(), tones: Tones.of(img.pixels, w, h), rgba: move img.pixels })
+}

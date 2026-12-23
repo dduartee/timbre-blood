@@ -1,0 +1,76 @@
+/// What was on screen when the app last closed, so that it starts where it was and not empty.
+namespace timbre
+
+@derive(std.Json)
+pub struct Kept {
+    me: str = ""
+    photo: str = ""
+    playlists: Vec<Card> = []
+    albums: Vec<Card> = []
+    artists: Vec<Card> = []
+    shows: Vec<Card> = []
+    recent: Vec<Card> = []
+    fresh: Vec<Card> = []
+    played_last: Vec<Track> = []
+    month: Vec<Track> = []
+    years: Vec<Track> = []
+    latest: Vec<Track> = []
+    tiles: Vec<TileCover> = []
+    liked: Vec<str> = []
+    /// The card that was open, if one was, with its songs and releases.
+    open: Option<Card> = .None
+    tab: u64 = 0
+    tracks: Vec<Track> = []
+    releases: Vec<Card> = []
+    track: Option<Track> = .None
+    ms: u64 = 0
+    volume: u64 = 100
+    shuffle: bool = false
+    repeat: Repeat = .Off
+    context: str = ""
+}
+
+/// Reads what `Kept.write` wrote, if it can be.
+pub fn Kept.read(text: str) -> Option<Kept> { try { .Some(std.json.decode<Kept>(text)?) } catch { _ => .None } }
+pub fn Kept.write(k: Kept) -> str { std.json.encode<Kept>(k) }
+
+/// How many saved songs are remembered as saved.
+const KEPT_LIKES: u64 = 500
+
+/// What to keep of `s`, or nothing without an account.
+pub fn State.keep(s: State) -> Option<Kept> {
+    if s.guest() { return .None }
+    let liked: Vec<str> = []
+    for uri in s.liked.keys() { if liked.len() < KEPT_LIKES && (s.liked.lookup_str(uri) ?? false) { liked.push(uri.clone()) } }
+    let open: Option<Card> = if s.place is .Open(card) { .Some(card.clone()) } else { .None }
+    .Some(Kept {
+        me: s.me.clone(), photo: s.photo.clone(), playlists: s.playlists.clone(), albums: s.albums.clone(), artists: s.artists.clone(), shows: s.shows.clone()
+        recent: s.recent.clone(), fresh: s.fresh.clone(), played_last: s.played_last.clone(), month: s.month.clone(), years: s.years.clone(), latest: s.latest.clone()
+        tiles: s.tiles.clone()
+        liked: move liked, tab: s.tab, tracks: if open is .Some(_) { s.tracks.clone() } else { [] }, releases: if open is .Some(_) { s.releases.clone() } else { [] }, open: open
+        track: s.now.track.clone(), ms: s.position(), volume: s.now.volume, shuffle: s.now.shuffle, repeat: s.now.repeat, context: s.context.clone()
+    })
+}
+
+/// Puts back what `k` holds, with the song paused where it was.
+fn State.restore(mut s: State, k: Kept) {
+    s.me = k.me.clone()
+    s.photo = k.photo.clone()
+    s.playlists = k.playlists.clone()
+    s.albums = k.albums.clone()
+    s.artists = k.artists.clone()
+    s.shows = k.shows.clone()
+    s.recent = k.recent.clone()
+    s.fresh = k.fresh.clone()
+    s.played_last = k.played_last.clone()
+    s.month = k.month.clone()
+    s.years = k.years.clone()
+    s.latest = k.latest.clone()
+    s.tiles = k.tiles.clone()
+    for uri in k.liked { s.liked.insert(uri.clone(), true) }
+    s.now = Playback { track: k.track.clone(), ms: k.ms, volume: k.volume, shuffle: k.shuffle, repeat: k.repeat }
+    s.heard_ns = s.now_ns
+    s.context = k.context.clone()
+    s.track_changed()
+    if k.open is .Some(card) { s.return_to(Stop { place: .Open(card.clone()), tab: k.tab, scroll: 0.0, find: "", tracks: k.tracks.clone(), releases: k.releases.clone() }) }
+}

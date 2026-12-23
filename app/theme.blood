@@ -1,0 +1,199 @@
+/// Colors: the desktop's Omarchy theme or the song's cover, which Timbre changes with, or a theme of its own.
+namespace timbre
+
+const ROUND: f32 = 8.0
+
+@derive(Copy)
+pub struct Palette {
+    /// How round corners are.
+    round: f32 = ROUND
+    dark: bool
+    bg: ui.Color
+    side: ui.Color
+    bar: ui.Color
+    surface: ui.Color
+    hover: ui.Color
+    pressed: ui.Color
+    line: ui.Color
+    track: ui.Color
+    text: ui.Color
+    secondary: ui.Color
+    muted: ui.Color
+    accent: ui.Color
+    accent_hover: ui.Color
+    on_accent: ui.Color
+    danger: ui.Color
+    warning: ui.Color
+    /// Over the artist's photo, from the top down.
+    scrim_top: ui.Color
+    scrim_low: ui.Color
+    /// Behind the top of a song's page.
+    wash: ui.Color
+}
+
+/// The palette for `look`. `source` is the desktop's theme, or nothing when it has none. It also
+/// stands in for the cover's colors until there is a cover.
+pub fn Palette.of(look: Look, source: str) -> Palette {
+    match look {
+        .Omarchy | .AlbumArt => if source.len() > 0 { Palette.parse(source) } else { Palette.of(.SpotifyDark, "") }
+        // The Go app's three built-in themes (`internal/view/theme.go`).
+        .SpotifyDark => Palette.fixed(true, [0x0A0A0A, 0x0F0F0F, 0x1A1A1A, 0x222222, 0x1E1E1E, 0x2A2A2A, 0xFFFFFF, 0x8A8A8A, 0x788393, 0x1ED760, 0x3BE477, 0x000000, 0xFF5A5F, 0xF59E0B, 0x1C2B22])
+        .Daylight => Palette.fixed(false, [0xFFFFFF, 0xF5F7F9, 0xE9EEF3, 0xDDE4EC, 0xE1E6EC, 0xC6D0DC, 0x11161C, 0x586472, 0x6B7280, 0x15803D, 0x166534, 0xFFFFFF, 0xDC2626, 0xB45309, 0xDFF2E6])
+        .Midnight => Palette.fixed(true, [0x090F1D, 0x0E172A, 0x16233E, 0x1E2F52, 0x1D2C4A, 0x2B3F68, 0xF1F5FD, 0x8E9FBE, 0x788393, 0x1ED760, 0x3BE477, 0x041309, 0xF87171, 0xFBBF24, 0x132740])
+    }
+}
+
+/// What the colors come from. `tones` are the cover's, when the look follows it.
+@derive(Copy, Eq) pub struct Outfit { look: Look, tones: Option<Tones> = .None }
+
+/// What to wear now. `worn` keeps the last song's colors until the next cover is here.
+pub fn State.outfit(s: State, worn: Outfit) -> Outfit {
+    let look = s.prefs.look
+    let tones = if look is .AlbumArt { s.tones() } else { return Outfit { look } }
+    Outfit { look, tones: if tones is .None { worn.tones } else { tones } }
+}
+
+pub fn Outfit.palette(o: Outfit, source: str) -> Palette { if o.tones is .Some(t) { t.palette() } else { Palette.of(o.look, source) } }
+
+/// A change of colors under way.
+@derive(Copy) pub struct Fade { from: Palette, to: Palette, start_ns: u64 }
+
+const FADE_NS: u64 = 450_000_000
+
+/// Changes to the colors `p` from whatever shows now, which may be half of an earlier change.
+pub fn State.wear(mut s: State, p: Palette, now: u64) { s.fade = .Some(Fade { from: s.theme, to: p, start_ns: now }) }
+
+/// Moves the change of colors on. False when none is under way.
+pub fn State.fade_on(mut s: State, now: u64) -> bool {
+    let .Some(f) = s.fade else { return false }
+    let t = (now - f.start_ns).to_f32() / FADE_NS.to_f32()
+    if t >= 1.0 || s.hidden {
+        s.theme = f.to
+        s.fade = .None
+    } else { s.theme = Palette.between(f.from, f.to, t * t * (3.0 - 2.0 * t)) }
+    true
+}
+
+/// `a` on its way to `b`: at 0 it is `a`, at 1 it is `b`.
+pub fn Palette.between(a: Palette, b: Palette, t: f32) -> Palette {
+    Palette {
+        round: b.round, dark: b.dark, bg: a.bg.mix_srgb(b.bg, t), side: a.side.mix_srgb(b.side, t), bar: a.bar.mix_srgb(b.bar, t), surface: a.surface.mix_srgb(b.surface, t)
+        hover: a.hover.mix_srgb(b.hover, t), pressed: a.pressed.mix_srgb(b.pressed, t), line: a.line.mix_srgb(b.line, t), track: a.track.mix_srgb(b.track, t), text: a.text.mix_srgb(b.text, t)
+        secondary: a.secondary.mix_srgb(b.secondary, t), muted: a.muted.mix_srgb(b.muted, t), accent: a.accent.mix_srgb(b.accent, t), accent_hover: a.accent_hover.mix_srgb(b.accent_hover, t)
+        on_accent: a.on_accent.mix_srgb(b.on_accent, t), danger: a.danger.mix_srgb(b.danger, t), warning: a.warning.mix_srgb(b.warning, t)
+        scrim_top: a.scrim_top.mix_srgb(b.scrim_top, t), scrim_low: a.scrim_low.mix_srgb(b.scrim_low, t), wash: a.wash.mix_srgb(b.wash, t)
+    }
+}
+
+/// What stands for `look` in Settings.
+fn State.swatch(s: State, look: Look) -> ui.Color {
+    match look {
+        .Omarchy => s.desktop.bg
+        .AlbumArt => if s.tones() is .Some(t) { solid(t.accent) } else { s.desktop.accent }
+        .SpotifyDark => solid(0x121212), .Daylight => solid(0xFFFFFF), .Midnight => solid(0x132342)
+    }
+}
+
+/// The colors of the song's cover, once it is here.
+pub fn State.tones(s: State) -> Option<Tones> { .Some(s.covers.lookup_str(s.now.track?.cover)?.tones) }
+
+pub fn Look.title(look: Look) -> str { match look { .Omarchy => "Omarchy", .AlbumArt => "Album Art", .SpotifyDark => "Spotify Dark", .Daylight => "Daylight", .Midnight => "Midnight" } }
+
+/// `c` is the background, surface, hovered, pressed, line, stronger line, text, secondary, muted,
+/// accent, hovered accent, on accent, danger, warning and wash.
+priv fn Palette.fixed(dark: bool, c: [u32; 15]) -> Palette {
+    Palette {
+        dark, bg: solid(c[0]), side: solid(c[1]), bar: solid(c[1]), surface: solid(c[1]), hover: solid(c[2]), pressed: solid(c[3]), line: solid(c[4]), track: solid(c[5])
+        text: solid(c[6]), secondary: solid(c[7]), muted: solid(c[8]), accent: solid(c[9]), accent_hover: solid(c[10]), on_accent: solid(c[11]), danger: solid(c[12]), warning: solid(c[13])
+        scrim_top: solid(0x0A0A0A), scrim_low: solid(0x0A0A0A), wash: solid(c[14])
+    }
+}
+
+/// The palette of an Omarchy `colors.toml`. Roles it leaves out are mixed from the ones it has.
+/// These are the Go app's rules (`internal/omarchy/palette.go`), so both look the same.
+pub fn Palette.parse(source: str) -> Palette {
+    let doc = try { toml.parse(source)? } catch { _ => toml.Value.Table([]) }
+    let bg = role(doc, ["bg", "background", "color0"]) ?? 0x0A0A0Au32
+    let light = luminance(bg) > 0.4
+    let fg = role(doc, ["fg", "foreground", "color7"]) ?? (if light { 0x1C202Bu32 } else { 0xFFFFFFu32 })
+    let text = role(doc, ["bright_fg", "bright_foreground"]) ?? fg
+    let accent = role(doc, ["accent", "blue", "color4"]) ?? 0x1ED760u32
+    let bar = role(doc, ["darker_bg", "darker_background", "dark_bg", "dark_background"]) ?? (if light { mix(bg, fg, 0.06) } else { mix(bg, 0, 0.26) })
+    let surface = other_than([bg], role(doc, ["lighter_bg", "lighter_background"])) ?? mix(bg, fg, 0.07)
+    let hover = other_than([bg, accent], role(doc, ["selection"])) ?? mix(bg, fg, 0.12)
+    let secondary = readable(readable(role(doc, ["dark_fg", "dark_foreground"]) ?? mix(bg, fg, 0.68), text, bg, 4.5), text, surface, 4.5)
+    let muted = readable(role(doc, ["muted", "color8"]) ?? mix(bg, fg, 0.45), text, bg, if light { 3.5 } else { 3.0 })
+    let on_accent: u32 = if luminance(accent) > 0.32 { 0x101010 } else { 0xFFFFFF }
+    Palette {
+        dark: !light
+        bg: solid(bg)
+        side: solid(bg)
+        bar: solid(bar)
+        surface: solid(surface)
+        hover: solid(hover)
+        pressed: solid(mix(hover, fg, 0.10))
+        line: solid(mix(bg, fg, 0.17))
+        track: solid(mix(bg, fg, if light { 0.36 } else { 0.27 }))
+        text: solid(text)
+        secondary: solid(secondary)
+        muted: solid(muted)
+        accent: solid(accent)
+        accent_hover: solid(mix(accent, if light { 0 } else { 0xFFFFFF }, 0.14))
+        on_accent: solid(on_accent)
+        danger: solid(readable(role(doc, ["red", "color1"]) ?? 0xFF5A5F, text, bg, 3.0))
+        warning: solid(readable(role(doc, ["yellow", "color3"]) ?? 0xF59E0B, text, bg, 3.0))
+        scrim_top: solid(if light { mix(0x141822, accent, 0.35) } else { mix(bg, accent, 0.34) })
+        scrim_low: solid(if light { mix(0x10141E, accent, 0.22) } else { mix(bg, accent, 0.08) })
+        wash: solid(mix(bg, accent, if light { 0.18 } else { 0.24 }))
+    }
+}
+
+priv fn other_than(taken: [u32], color: Option<u32>) -> Option<u32> {
+    let c = color?
+    if taken.any({ t => t == c }) { .None } else { .Some(c) }
+}
+
+priv fn solid(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+/// The first of `keys` that holds a color.
+priv fn role(doc: toml.Value, keys: [str]) -> Option<u32> {
+    for key in keys { if doc.get_str(key) is .Some(text) { if hex_color(text) is .Some(c) { return .Some(c) } } }
+    .None
+}
+
+priv fn hex_color(text: str) -> Option<u32> {
+    if text.len() != 7 || text.byte(0) != 35u8 { return .None }
+    let value: u32 = 0
+    for i in 1..7u64 {
+        let c = std.text.ascii_lower(text.byte(i))
+        let digit = if c >= 48u8 && c <= 57u8 { c - 48u8 } else if c >= 97u8 && c <= 102u8 { c - 87u8 } else { return .None }
+        value = value * 16 + digit.to_u32()
+    }
+    .Some(value)
+}
+
+priv fn channel(rgb: u32, shift: u32) -> f32 { ((rgb >> shift) & 255).to_f32() }
+
+priv fn mix(a: u32, b: u32, t: f32) -> u32 {
+    let out: u32 = 0
+    for shift in [16u32, 8u32, 0u32] {
+        let c = channel(a, shift) + (channel(b, shift) - channel(a, shift)) * t
+        out = out | ((c + 0.5).to_u32() << shift)
+    }
+    out
+}
+
+priv fn luminance(rgb: u32) -> f32 {
+    let c = solid(rgb)
+    c.r * 0.2126 + c.g * 0.7152 + c.b * 0.0722
+}
+
+/// `color` moved toward `strong` until it reads on `bg` at `ratio`.
+priv fn readable(color: u32, strong: u32, bg: u32, ratio: f32) -> u32 {
+    for step in 0..=10u64 {
+        let c = mix(color, strong, step.to_f32() / 10.0)
+        let (a, b) = (luminance(c) + 0.05, luminance(bg) + 0.05)
+        if (if a > b { a / b } else { b / a }) >= ratio { return c }
+    }
+    strong
+}

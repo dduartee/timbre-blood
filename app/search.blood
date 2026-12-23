@@ -1,0 +1,295 @@
+/// Searching, and what there is to browse before anything is typed.
+namespace timbre
+
+fn search_page(s: State, mut v: ui.View<Msg>) {
+    let query = s.query.trim()
+    if query.len() == 0 {
+        search_landing(s, mut v)
+        return
+    }
+    let f = s.found
+    v.col("search", ui.Box { h: .Fill, pad: ui.Insets { top: 60.0 } }) { mut v =>
+        v.col("head", ui.Box { gap: 6.0, pad: ui.Insets.xy(INSET, 0.0) }) { mut v =>
+            line(mut v, "title", "Results for “${query}”", s.strong(22.0))
+            v.col("tabs", ui.Box {}) { mut v =>
+                tab_bar(s, mut v, result_tabs(f).view_of(), 28.0) { n => .Tab(n) }
+                rule(s, mut v, "line")
+            }
+        }
+        if f.tracks.len() + f.artists.len() + f.albums.len() + f.playlists.len() == 0 {
+            if s.failed { broken(s, mut v, "Couldn’t search") } else { empty(s, mut v, if s.searched == query { "No results for “${query}”" } else { "Searching…" }) }
+            return
+        }
+        results(s, f, .Found, mut v)
+    }
+}
+
+/// The tabs over results, with how many each has.
+fn result_tabs(f: Found) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = [("All", 0)]
+    for (name, n, at) in [
+        ("Songs", f.tracks.len(), 1u64), ("Artists", f.artists.len(), 2u64), ("Albums", f.albums.len(), 3u64),
+        ("Playlists", f.playlists.len(), 4u64)
+    ] { if n > 0 { out.push(("${name} ${n}", at)) } }
+    out
+}
+
+fn Found.cards(f: Found, tab: u64) -> Vec<Card> { match tab { 2 => f.artists.clone(), 3 => f.albums.clone(), 4 => f.playlists.clone(), _ => [] } }
+
+/// What was found, all kinds together or the one whose tab is open. `of` is the list its songs are in.
+fn results(s: State, f: Found, of: Rows, mut v: ui.View<Msg>) {
+    v.scroll(s.page_key(), page_box(22.0, 24.0)) { mut v =>
+        if s.tab == 0 {
+            // A mood is mostly its playlists.
+            let mood = of is .Browse && f.artists.len() + f.albums.len() == 0
+            if mood { result_shelf(s, mut v, f, 4, "Playlists") }
+            if of is .Found { best_results(s, f, mut v) } else { browse_songs(s, f, mut v) }
+            if !mood { for (tab, title) in [(2u64, "Artists"), (3u64, "Albums"), (4u64, "Playlists")] { result_shelf(s, mut v, f, tab, title) } }
+        } else if s.tab == 1 { found_rows(s, mut v, "rows", f.tracks.view_of(), 0, f.tracks.len(), of) } else {
+            card_grid(s, mut v, "grid", f.cards(s.tab).view_of(), s.columns(), s.inner(), 14.0, 14.0, Tile { padded: true })
+        }
+        if of is .Found && s.tab > 0 && s.tab < 5 && s.more[s.tab] {
+            v.row("more", ui.Box { justify: .Center, pad: ui.Insets { top: 6.0 } }) { mut v =>
+                pill(s, mut v, if s.loading_more { "Loading…" } else { "Load more ${match s.tab { 1 => "songs", 2 => "artists", 3 => "albums", _ => "playlists" }}" }, false, .MoreResults)
+            }
+        }
+    }
+}
+
+/// The first row of one kind of result.
+fn result_shelf(s: State, mut v: ui.View<Msg>, f: Found, tab: u64, title: str) {
+    let cards = f.cards(tab)
+    if cards.len() == 0 { return }
+    v.col(title, ui.Box { gap: 14.0 }) { mut v =>
+        heading_more(s, mut v, "title", title, 17.0, "See all", .Tab(tab))
+        card_grid(s, mut v, "grid", cards[0..up_to(cards.len(), s.columns())], s.columns(), s.inner(), 14.0, 14.0, Tile { padded: true })
+    }
+}
+
+fn best_results(s: State, f: Found, mut v: ui.View<Msg>) {
+    let mine = s.own_matches()
+    if mine.len() > 0 {
+        v.col("mine", ui.Box { gap: 10.0 }) { mut v =>
+            heading(s, mut v, "title", "In Your Library", 17.0)
+            v.row("cards", ui.Box { gap: 10.0, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                for i in 0..mine.len() {
+                    let c = mine[i]
+                    v.row_ix(
+                        i,
+                        ui.Box {
+                            w: .Fixed(210.0), h: .Fixed(48.0), gap: 10.0, align: .Center, pad: ui.Insets { left: 6.0, right: 10.0 }
+                            style: v.style(ui.Style { radius: s.theme.round, bg: .Some(s.theme.surface), hover_bg: .Some(s.theme.hover) })
+                        }
+                    ) { mut v =>
+                        v.on_click(.Go(.Open(c.clone())))
+                        card_cover(s, mut v, c, 36.0, 4.0, false)
+                        v.col("text", ui.Box { gap: 1.0 }) { mut v =>
+                            line(mut v, "title", c.title, type(13.0, SEMIBOLD, s.theme.text))
+                            line(mut v, "sub", c.about(), s.plain(11.5))
+                        }
+                    }
+                    v.on_input { move e => right_click(e, .Card(c.clone())) }
+                }
+            }
+        }
+    }
+    v.row("best", ui.Box { gap: 28.0 }) { mut v =>
+        if s.inner() >= 700.0 { top_result(s, f, mut v) }
+        v.col("songs", ui.Box { gap: 10.0 }) { mut v =>
+            heading_more(s, mut v, "title", "Songs", 17.0, "See all", .Tab(1))
+            if f.tracks.len() == 0 { v.text("none", "No matching songs", v.style(s.plain(13.0))) }
+            found_rows(s, mut v, "rows", f.tracks.view_of(), 0, up_to(f.tracks.len(), 4), .Found)
+        }
+    }
+}
+
+/// What in the library has the words of the search in its name.
+fn State.own_matches(s: State) -> Vec<Card> {
+    let want = std.text.lower(s.query.trim())
+    let out: Vec<Card> = []
+    for list in [s.playlists.view_of(), s.albums.view_of(), s.artists.view_of(), s.shows.view_of()] {
+        for c in list { if out.len() < 6 && want.len() > 1 && std.text.lower(c.title).contains(want) { out.push(c.clone()) } }
+    }
+    out
+}
+
+fn found_rows(s: State, mut v: ui.View<Msg>, key: str, tracks: [Track], from: u64, end: u64, of: Rows) {
+    v.col(key, ui.Box {}) { mut v => for i in from..end { track_row(s, mut v, i, tracks[i], of, Columns { number: 0.0, cover: 40.0, extra: if s.tab == 1 { 180.0 } else { 0.0 } }) } }
+}
+
+/// The one thing most like what was typed: something with that very name, or what came first.
+fn State.top_of(s: State, f: Found) -> Option<(Card, Option<u64>)> {
+    let want = std.text.lower(s.query.trim())
+    for list in [f.artists.view_of(), f.albums.view_of(), f.playlists.view_of()] { if list.len > 0 && std.text.lower(list[0].title) == want { return .Some((list[0].clone(), .None)) } }
+    if f.tracks.len() > 0 && std.text.lower(f.tracks[0].title).contains(want) {
+        let t = f.tracks[0]
+        return .Some((Card { kind: .Album, id: t.album_id.clone(), title: t.title.clone(), sub: t.artist.clone(), cover: t.cover.clone() }, .Some(0)))
+    }
+    for list in [f.artists.view_of(), f.albums.view_of(), f.playlists.view_of()] { if list.len > 0 { return .Some((list[0].clone(), .None)) } }
+    .None
+}
+
+fn top_result(s: State, f: Found, mut v: ui.View<Msg>) {
+    let p = s.theme
+    let Option.Some((c, song)) = s.top_of(f) else { return }
+    v.col("top", ui.Box { w: .Fixed(330.0), gap: 12.0 }) { mut v =>
+        heading(s, mut v, "title", "Top result", 17.0)
+        v.stack("card", ui.Box { style: v.style(ui.Style { radius: s.theme.round, bg: .Some(p.surface), hover_bg: .Some(p.hover) }) }) { mut v =>
+            v.on_click(if song is .Some(i) { .PlayRow { of: .Found, at: i } } else { .Go(.Open(c.clone())) })
+            v.col("inner", ui.Box { gap: 14.0, pad: ui.Insets.all(18.0) }) { mut v =>
+                card_cover(s, mut v, c, 84.0, 6.0, true)
+                v.col("text", ui.Box { gap: 8.0 }) { mut v =>
+                    line(mut v, "title", c.title, s.strong(22.0))
+                    v.row("kind", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        v.row("badge", ui.Box { w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(p.bg) }) }) { mut v =>
+                            v.text("text", if song is .Some(_) { "Song" } else { match c.kind { .Artist => "Artist", .Album => "Album", _ => "Playlist" } }, v.style(type(11.5, SEMIBOLD, p.text)))
+                        }
+                        if c.sub.len() > 0 { line(mut v, "sub", c.sub, s.plain(12.5)) }
+                    }
+                }
+            }
+            let playing = if song is .Some(i) { s.is_current(f.tracks[i]) && s.now.playing } else { s.plays(c) }
+            if song is .Some(i) { cover_play(s, mut v, playing, .PlayRow { of: .Found, at: i }) } else if s.can_play(c) { cover_play(s, mut v, playing, .PlayCard(c.clone())) }
+        }
+        v.on_input { move e => if song is .Some(i) { track_input(e, f.tracks[i], .Some((.Found, i)), .None) } else { right_click(e, .Card(c.clone())) } }
+    }
+}
+
+// Before anything is typed
+
+fn search_landing(s: State, mut v: ui.View<Msg>) {
+    v.scroll(s.page_key(), page_box(68.0, 22.0)) { mut v =>
+        if s.prefs.searches.len() > 0 {
+            v.col("recent", ui.Box { gap: 12.0 }) { mut v =>
+                heading_more(s, mut v, "title", "Recent searches", 18.0, "Clear", .ForgetSearches)
+                past_searches(s, mut v)
+            }
+        }
+        heading(s, mut v, "all", "Browse all", 28.0)
+        for section in ["Discover", "Genres", "Mood & Activity"] {
+            v.col(section, ui.Box { gap: 12.0 }) { mut v =>
+                heading(s, mut v, "title", section, 16.0)
+                // Discover starts with two wide tiles over a row of five. Only Spotify can fill those two.
+                let ours: Vec<u64> = [i for i in 0..BROWSE.len if BROWSE[i].section == section && !(s.guest() && BROWSE[i].query.starts_with("tag:"))]
+                let from: u64 = if section == "Discover" && !s.guest() { 2 } else { 0 }
+                if from > 0 { v.row("wide", ui.Box { gap: 14.0 }) { mut v => for i in 0..from { browse_tile(s, mut v, ours[i], (s.inner() - 14.0) / 2.0) } } }
+                let across: u64 = if section == "Discover" && !s.show_queue { 5 } else if s.show_queue { 3 } else { 4 }
+                for row in 0..(ours.len() - from + across - 1) / across {
+                    v.row_ix(row, ui.Box { gap: 14.0 }) { mut v =>
+                        for i in from + row * across..up_to(ours.len(), from + (row + 1) * across) { browse_tile(s, mut v, ours[i], (s.inner() - 14.0 * (across - 1).to_f32()) / across.to_f32()) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn past_searches(s: State, mut v: ui.View<Msg>) {
+    let p = s.theme
+    let rows: Vec<Vec<(str, f32)>> = []
+    let left: f32 = 0.0
+    for text in s.prefs.searches {
+        let need = std.num.min<f32>(v.measure_text(text, ui.Font.sized(13.0, REGULAR)) + 52.0, 260.0)
+        if rows.len() == 0 || need > left {
+            rows.push([])
+            left = s.inner()
+        }
+        let last = rows.len() - 1
+        rows[last].push((text.clone(), need))
+        left = left - need - 8.0
+    }
+    for i in 0..rows.len() {
+        v.row_ix(i, ui.Box { gap: 8.0 }) { mut v =>
+            for (text, need) in rows[i] {
+                v.row(
+                    text,
+                    ui.Box {
+                        w: .Fixed(need), h: .Fixed(34.0), gap: 4.0, align: .Center, pad: ui.Insets { left: 14.0, right: 6.0 }
+                        style: v.style(ui.Style {
+                            radius: s.theme.round, bg: .Some(p.surface), hover_bg: .Some(p.hover), border_w: 1.0, border: .Some(p.line)
+                        })
+                    }
+                ) { mut v =>
+                    v.on_click(.Query(text.clone()))
+                    line(mut v, "text", text, type(13.0, REGULAR, p.text))
+                    icon_button(s, mut v, "Remove", "close", .Secondary, 22.0, 12.0, .ForgetSearch(text.clone()))
+                }
+            }
+        }
+    }
+}
+
+fn browse_tile(s: State, mut v: ui.View<Msg>, at: u64, width: f32) {
+    let c = BROWSE[at]
+    let white = ui.Color.srgb(255, 255, 255, 1.0)
+    let ink = ui.Color.from_rgb(c.ink, 1.0)
+    let style = v.style(ui.Style { radius: 12.0, clip_children: true, bg: .Some(ink), hover_bg: .Some(ui.Color.mix_srgb(ink, white, 0.12)) })
+    let lift = v.spring("lift${at}", if v.hover_within(v.scope_id().child(c.id)) { 1.0 } else { 0.0 }, ui.motion.SNAP)
+    v.stack(c.id, ui.Box { w: .Fixed(width), h: .Fixed(110.0), style }) { mut v =>
+        v.on_click(.Go(.Browse(at)))
+        // It lies half out of the tile's corner, and rises a little under the pointer.
+        let size = SLEEVE_BOX * (1.0 + 0.05 * lift)
+        let (x, y) = (width - 33.0 - size / 2.0, 81.0 - 4.0 * lift - size / 2.0)
+        v.col("sleeve", ui.Box { pad: ui.Insets { left: std.f32.max(x, 0.0), top: y } }) { mut v =>
+            if s.covers.lookup_str(s.tile_art(c)) is .Some(art) { v.image("art", ui.Size { w: size, h: size }, art.image) }
+        }
+        v.col("words", ui.Box { pad: ui.Insets { left: 14.0, top: 12.0, right: 6.0 } }) { mut v => line(mut v, "title", c.title, type(17.0, BOLD, white)) }
+    }
+}
+
+// A category
+
+fn browse_page(s: State, at: u64, mut v: ui.View<Msg>) {
+    if at >= BROWSE.len { return }
+    let c = BROWSE[at]
+    let p = s.theme
+    let f = s.browse
+    v.stack("browse", ui.Box { h: .Fill }) { mut v =>
+        v.col(
+            "wash",
+            ui.Box {
+                h: .Fixed(260.0)
+                style: v.style(ui.Style {
+                    gradient: .Some(ui.Gradient {
+                        from: ui.Color.mix_srgb(p.bg, ui.Color.from_rgb(c.ink, 1.0), 0.62), to: p.bg, vertical: true
+                    })
+                })
+            }
+        ) { mut v => v.space() }
+        v.col("inner", ui.Box { h: .Fill, pad: ui.Insets { top: 62.0 } }) { mut v =>
+            v.col("head", ui.Box { gap: 6.0, pad: ui.Insets.xy(INSET, 0.0) }) { mut v =>
+                link(s, mut v, "up", "Browse all", type(12.5, MEDIUM, p.text.with_alpha(0.8)), .Go(.Search))
+                line(mut v, "title", c.title, s.strong(34.0))
+                if c.sub.len() > 0 { line(mut v, "sub", c.sub, type(13.5, REGULAR, p.text.with_alpha(0.8))) }
+                v.col("tabs", ui.Box {}) { mut v =>
+                    tab_bar(s, mut v, result_tabs(f).view_of(), 28.0) { n => .Tab(n) }
+                    rule(s, mut v, "line")
+                }
+            }
+            let none = f.tracks.len() + f.artists.len() + f.albums.len() + f.playlists.len() == 0
+            if none {
+                if s.failed {
+                    broken(s, mut v, "Couldn’t load ${c.title}")
+                } else {
+                    empty(s, mut v, if s.browsed is .Some(_) { "Nothing here right now" } else { "Loading…" })
+                }
+            } else {
+                results(s, f, .Browse, mut v)
+            }
+        }
+    }
+}
+
+/// A category's first songs, in two columns when there is room.
+fn browse_songs(s: State, f: Found, mut v: ui.View<Msg>) {
+    let n = up_to(f.tracks.len(), 6)
+    if n == 0 { return }
+    v.col("songs", ui.Box { gap: 10.0 }) { mut v =>
+        heading_more(s, mut v, "title", "Songs", 17.0, "See all", .Tab(1))
+        v.row("cols", ui.Box { gap: 24.0 }) { mut v =>
+            let half = if s.has_side() { (n + 1) / 2 } else { n }
+            found_rows(s, mut v, "a", f.tracks.view_of(), 0, half, .Browse)
+            if half < n { found_rows(s, mut v, "b", f.tracks.view_of(), half, n, .Browse) }
+        }
+    }
+}

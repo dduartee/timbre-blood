@@ -1,0 +1,316 @@
+/// An artist's page: the photo, and tabs for songs, releases and who they are.
+namespace timbre
+
+const TABS: [(str, u64); 7] = [("Home", 0), ("Albums", 1), ("Singles and EPs", 2), ("Compilations", 3), ("Features & More", 4), ("Songs", 5), ("About", 6)]
+
+fn artist_page(s: State, artist: Card, mut v: ui.View<Msg>) {
+    v.col("artist", ui.Box { h: .Fill }) { mut v =>
+        artist_hero(s, artist, mut v)
+        v.row("tabs", ui.Box { pad: ui.Insets.xy(INSET, 0.0), gap: 4.0, align: .Center }) { mut v =>
+            tab_bar(s, mut v, TABS, if s.inner() < 680.0 { 16.0 } else { 26.0 }) { n => .Tab(n) }
+            if s.tab >= 1 && s.tab <= 4 && !s.finding {
+                tool(s, mut v, "Grid", "view-grid", "", !s.album_list, .AlbumList(false))
+                tool(s, mut v, "List", "view-list", "", s.album_list, .AlbumList(true))
+            }
+            find_box(s, mut v, "Search artist", 226.0)
+        }
+        rule(s, mut v, "line")
+        v.stack("panel", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            if s.find.trim().len() > 0 { artist_found(s, artist, mut v) } else { match s.tab {
+                0 => artist_home(s, artist, mut v)
+                1 => releases(s, "album", "No albums to show", mut v)
+                2 => releases(s, "single", "No singles or EPs to show", mut v)
+                3 => releases(s, "compilation", "No compilations to show", mut v)
+                4 => releases(s, "appears_on", "No features or appearances to show", mut v)
+                SONGS_TAB => artist_songs(s, mut v)
+                _ => artist_about(s, artist, mut v)
+            } }
+        }
+    }
+}
+
+/// The artist's songs and releases whose names hold what was typed.
+fn artist_found(s: State, artist: Card, mut v: ui.View<Msg>) {
+    let found = s.artist_matches()
+    if found.tracks.len() + found.albums.len() == 0 {
+        empty(s, mut v, if s.find_ns > 0 { "Searching…" } else { "No matches in ${artist.title} for “${s.find.trim()}”" })
+        return
+    }
+    v.scroll(s.page_key(), rows_page_box(24.0, 24.0)) { mut v =>
+        if found.tracks.len() > 0 {
+            v.col("songs", ui.Box { gap: 10.0 }) { mut v =>
+                v.col("head", inset(0.0)) { mut v => titled(s, mut v, "Songs", counted(found.tracks.len(), "Song", "Songs")) }
+                v.col("rows", ui.Box {}) { mut v => for i in 0..found.tracks.len() { track_row(s, mut v, i, found.tracks[i], .InArtist, Columns { number: 28.0, cover: 42.0, extra: 160.0 }) } }
+            }
+        }
+        if found.albums.len() > 0 {
+            v.col("releases", inset(14.0)) { mut v =>
+                titled(s, mut v, "Releases", counted(found.albums.len(), "Release", "Releases"))
+                card_grid(s, mut v, "grid", found.albums.view_of(), s.columns(), s.inner(), 16.0, 16.0, Tile { padded: true })
+            }
+        }
+    }
+}
+
+/// A heading with how many there are under it.
+fn titled(s: State, mut v: ui.View<Msg>, text: str, count: str) {
+    v.row("title", ui.Box { gap: 10.0, align: .End }) { mut v =>
+        v.text("text", text, v.style(s.strong(18.0)))
+        v.text("count", count, v.style(s.plain(12.0)))
+    }
+}
+
+fn artist_hero(s: State, artist: Card, mut v: ui.View<Msg>) {
+    let p = s.theme
+    let width = s.inner() + 2.0 * INSET
+    let white = ui.Color.srgb(255, 255, 255, 1.0)
+    v.stack("hero", ui.Box { h: .Fixed(204.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        wide_picture(s, mut v, "photo", artist.cover, "artists", width, 204.0, 0.22, ui.Style {})
+        // The Go app's four-stop fade, as three two-stop ones.
+        v.col("fade", ui.Box { h: .Fill }) { mut v =>
+            let stops = if p.dark { [p.scrim_top.with_alpha(0.56), p.scrim_top.with_alpha(0.16), p.scrim_low.with_alpha(0.38), p.bg.with_alpha(0.94)] }
+                else { [p.scrim_top.with_alpha(0.44), p.accent.with_alpha(0.12), p.scrim_low.with_alpha(0.42), p.scrim_low.with_alpha(0.86)] }
+            for (i, height) in [(0u64, 69.0f32), (1u64, 49.0f32), (2u64, 86.0f32)] {
+                v.row_ix(i, ui.Box { h: .Fixed(height), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: stops[i], to: stops[i + 1], vertical: true }) }) }) { mut v => v.space() }
+            }
+        }
+        v.row("bar", ui.Box { h: .Fill, gap: 20.0, align: .End, pad: ui.Insets { left: INSET, right: INSET, bottom: 20.0 } }) { mut v =>
+            v.col("names", ui.Box { gap: 2.0 }) { mut v =>
+                line(mut v, "name", artist.title, type(44.0, BOLD, white))
+            }
+            v.row("actions", ui.Box { w: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                play_button(s, mut v, "play", 44.0, 18.0, s.plays(artist), true, .PlayOpen)
+                let on = s.saved(artist)
+                let style = v.style(ui.Style {
+                    radius: s.theme.round, border_w: 1.0
+                    bg: .Some(if on { ui.Color.srgb(0, 0, 0, 0.32) } else { white.with_alpha(0.09) }), hover_bg: .Some(if on { ui.Color.srgb(0, 0, 0, 0.46) } else { white.with_alpha(0.22) })
+                    border: .Some(if on { p.accent } else { white.with_alpha(0.24) }), hover_border: .Some(if on { p.accent_hover } else { white.with_alpha(0.42) })
+                })
+                if !s.guest() {
+                    v.row("follow", ui.Box { w: .Hug, h: .Fixed(36.0), align: .Center, pad: ui.Insets.xy(18.0, 0.0), style }) { mut v =>
+                        v.on_click(.LikeCard(artist.clone()))
+                        v.text("label", if on { "Following" } else { "Follow" }, v.style(type(13.5, SEMIBOLD, if on { p.accent } else { white })))
+                    }
+                    icon_button(s, mut v, "Add top songs to queue", "queue-add", .White, 36.0, 18.0, .EnqueueOpen)
+                }
+                icon_opener(s, mut v, "More artist actions", "more", .White, 36.0, 18.0, .List(artist.clone()))
+            }
+        }
+    }
+}
+
+/// What was found out about the open artist, if it is them.
+fn State.about_of(s: State, artist: Card) -> Option<About> { if s.about_for.len() > 0 && s.about_for == artist.id { .Some(s.about.clone()) } else { .None } }
+
+/// The start of a biography, cut at a word.
+fn snippet(text: str, most: u64) -> str {
+    if text.len() <= most { return text.clone() }
+    let at: u64 = 0
+    for i in 0..most { if text.byte(i) == 32u8 { at = i } }
+    "${text[0..at]}…"
+}
+
+fn artist_home(s: State, artist: Card, mut v: ui.View<Msg>) {
+    let p = s.theme
+    let albums: Vec<Card> = [r.clone() for r in s.releases if r.group == "album"]
+    let latest: Option<Card> = .None
+    for r in s.releases { if r.group == "album" || r.group == "single" { if latest is .Some(l) { if r.year > l.year { latest = .Some(r.clone()) } } else { latest = .Some(r.clone()) } } }
+    let played = s.most_played()
+    v.scroll(s.page_key(), rows_page_box(24.0, 0.0)) { mut v =>
+        v.row("cols", ui.Box { gap: 24.0 }) { mut v =>
+            v.col("left", ui.Box { gap: 24.0 }) { mut v =>
+                if played.len() > 0 {
+                    v.col("played", ui.Box { gap: 10.0 }) { mut v =>
+                        v.col("head", inset(0.0)) { mut v => heading(s, mut v, "title", "Your most played", 18.0) }
+                        v.col("rows", ui.Box { pad: ui.Insets { right: 16.0 } }) { mut v =>
+                            for i in 0..played.len() { track_row(s, mut v, i, played[i], .Played, Columns { number: 28.0, cover: 42.0 }) }
+                        }
+                    }
+                }
+                v.col("popular", ui.Box { gap: 10.0 }) { mut v =>
+                    v.col("head", ui.Box { pad: ui.Insets { left: 8.0, right: 24.0 } }) { mut v => heading_more(s, mut v, "title", "Popular", 18.0, "See all", .Tab(SONGS_TAB)) }
+                    v.col("rows", ui.Box { pad: ui.Insets { right: 16.0 } }) { mut v =>
+                        let short = played.len() > 0 && !s.read_more
+                        for i in 0..up_to(s.listed.len(), if short { 5 } else { 10 }) { track_row(s, mut v, i, s.tracks[s.listed[i]], .Open, Columns { number: 28.0, cover: 42.0 }) }
+                        if played.len() > 0 && s.listed.len() > 5 {
+                            v.row("more", ui.Box { pad: ui.Insets.xy(8.0, 10.0) }) { mut v =>
+                                link(
+                                    s, mut v, "link", if s.read_more { "Show less" } else { "See more" }, type(12.5, SEMIBOLD, p.secondary),
+                                    .ReadMore
+                                )
+                            }
+                        }
+                        if s.tracks.len() == 0 {
+                            v.row("wait", ui.Box { pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                                v.text("text", if s.loading { "Loading songs…" } else { "No songs to show" }, v.style(s.plain(14.0)))
+                            }
+                        }
+                    }
+                }
+            }
+            if s.has_side() {
+                v.col("side", ui.Box { w: .Fixed(280.0), gap: 14.0, pad: ui.Insets { right: 8.0 } }) { mut v =>
+                    if latest is .Some(album) { latest_release(s, album, mut v) }
+                    let about = s.about_of(artist)
+                    v.row("About", ui.Box { h: .Fixed(144.0), style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) }) { mut v =>
+                        v.on_click(.Tab(ABOUT_TAB))
+                        wide_picture(s, mut v, "photo", artist.cover, "artists", 272.0, 144.0, 0.2, ui.Style { radius: s.theme.round })
+                    }
+                    if about is .Some(a) {
+                        let bio = if a.bio.len() > 0 { a.bio } else { a.summary }
+                        if bio.len() > 0 { v.text_box("bio", snippet(bio, 155), .Fill, .Hug, v.style(s.plain(13.0))) }
+                        if a.genres.len() > 0 { pills(s, mut v, "genres", a.genres[0..up_to(a.genres.len(), 6)], 272.0) { name => .Genre(name.clone()) } }
+                    }
+                }
+            }
+        }
+        if albums.len() > 0 {
+            v.spacer("gap", .Fill, .Fixed(24.0))
+            v.col("edge", inset(0.0)) { mut v => rule(s, mut v, "line") }
+            v.col("albums", ui.Box { gap: 14.0, pad: ui.Insets { left: 8.0, top: 24.0, right: 8.0 } }) { mut v =>
+                heading_more(s, mut v, "title", "Albums", 18.0, "See all", .Tab(1))
+                card_grid(s, mut v, "grid", albums[0..up_to(albums.len(), 4)], 4, s.inner(), 16.0, 16.0, Tile { padded: true })
+            }
+        }
+    }
+}
+
+fn latest_release(s: State, album: Card, mut v: ui.View<Msg>) {
+    let p = s.theme
+    v.col("latest", ui.Box { gap: 10.0 }) { mut v =>
+        heading(s, mut v, "title", "Latest Release", 16.0)
+        v.row("release", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets.all(8.0), style: v.style(ui.Style { radius: s.theme.round, bg: .Some(p.surface), hover_bg: .Some(p.hover) }) }) { mut v =>
+            v.on_click(.Go(.Open(album.clone())))
+            cover(s, mut v, "cover", album.cover, 60.0, 6.0)
+            v.col("text", ui.Box { gap: 3.0 }) { mut v =>
+                line(mut v, "title", album.title, s.strong(13.5))
+                line(mut v, "about", album.about(), s.plain(12.0))
+            }
+        }
+        v.on_input { move e => right_click(e, .Card(album.clone())) }
+    }
+}
+
+fn releases(s: State, group: str, none: str, mut v: ui.View<Msg>) {
+    let cards: Vec<Card> = [r.clone() for r in s.releases if r.group == group]
+    if cards.len() == 0 {
+        empty(s, mut v, if s.loading { "Loading…" } else { none })
+        return
+    }
+    v.scroll(s.page_key(), page_box(18.0, 0.0)) { mut v =>
+        if s.album_list {
+            for i in 0..cards.len() { album_fold(s, mut v, i, cards[i]) }
+        } else {
+            card_grid(s, mut v, "grid", cards.view_of(), s.columns(), s.inner(), 16.0, 16.0, Tile { padded: true })
+        }
+    }
+}
+
+/// An album as a row that opens to its songs.
+fn album_fold(s: State, mut v: ui.View<Msg>, i: u64, album: Card) {
+    let p = s.theme
+    let open = s.expanded == album.id
+    v.col_ix(i, ui.Box {}) { mut v =>
+        v.row(
+            "head",
+            ui.Box {
+                h: .Fixed(76.0), gap: 14.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0)
+                style: v.style(ui.Style { radius: s.theme.round, bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover) })
+            }
+        ) { mut v =>
+            v.on_click(.Expand(album.id.clone()))
+            cover(s, mut v, "cover", album.cover, 56.0, 6.0)
+            v.col("text", ui.Box { gap: 4.0 }) { mut v =>
+                line(mut v, "title", album.title, type(14.5, SEMIBOLD, p.text))
+                let facts: Vec<str> = []
+                if album.year.len() > 0 { facts.push(album.year.clone()) }
+                if open && s.expanded_tracks.len() > 0 {
+                    facts.push(songs(s.expanded_tracks.len()))
+                    facts.push(total_time(s.expanded_tracks.view_of()))
+                } else if album.count > 0 { facts.push(songs(album.count)) }
+                line(mut v, "facts", std.text.join(facts, " · "), s.plain(12.5))
+            }
+            icon_button(s, mut v, if s.plays(album) { "Pause" } else { "Play" }, if s.plays(album) { "pause" } else { "play" }, .Accent, 32.0, 16.0, .PlayCard(album.clone()))
+            if !s.guest() {
+                icon_button(
+                    s, mut v, "Save album", if s.saved(album) { "check" } else { "playlist-add" },
+                    if s.saved(album) { .Accent } else { .Secondary }, 32.0, 18.0, .LikeCard(album.clone())
+                )
+            }
+            icon_opener(s, mut v, "More", "more", .Secondary, 32.0, 18.0, .Card(album.clone()))
+            icon(s, mut v, "open", if open { "chevron-down" } else { "chevron-right" }, .Secondary, 16.0)
+        }
+        v.on_input { move e => right_click(e, .Card(album.clone())) }
+        if open {
+            v.col("songs", ui.Box { pad: ui.Insets { left: 14.0, top: 4.0, bottom: 14.0 }, style: v.style(ui.Style { fade_enter: true }) }) { mut v =>
+                if s.expanded_tracks.len() == 0 { v.row("wait", ui.Box { pad: ui.Insets.all(8.0) }) { mut v => v.text("text", "Loading tracks…", v.style(s.plain(13.0))) } }
+                for i in 0..s.expanded_tracks.len() { track_row(s, mut v, i, s.expanded_tracks[i], .Release, Columns { number: 30.0, cover: 0.0 }) }
+            }
+        } else { rule(s, mut v, "line") }
+    }
+}
+
+fn artist_songs(s: State, mut v: ui.View<Msg>) {
+    let cols = Columns { number: 40.0, cover: 42.0, artist: false, extra: 180.0, length: 96.0, plain: true, turn: .List }
+    let offset = s.scroll_offset(mut v)
+    v.list("rows", ui.Box { h: .Fill, pad: ui.Insets { left: INSET - 8.0, right: INSET + 8.0 } }, s.list_at(offset)) { mut v =>
+        if s.rows_at(offset).0 == 0 { songs_head(s, mut v) }
+        list_rows(s, offset, mut v) { mut v, i, track => track_row(s, mut v, i, track, .Open, cols) }
+    }
+    v.on_input { move e => wheel(e) }
+    scrollbar(s, offset, 0.0, mut v)
+}
+
+fn songs_head(s: State, mut v: ui.View<Msg>) {
+    v.col("head", ui.Box { h: .Fixed(SONGS_HEAD), pad: ui.Insets { left: 8.0, top: 18.0, right: 8.0 } }) { mut v =>
+        v.row("title", ui.Box { h: .Fixed(30.0), gap: 10.0, align: .Center }) { mut v =>
+            v.text("title", "All Songs", v.style(type(17.0, MEDIUM, s.theme.text)))
+            v.text("count", counted(s.tracks.len(), "Song", "Songs"), v.style(s.plain(12.0)))
+        }
+        v.row("names", ui.Box { h: .Fixed(34.0), align: .Center }) { mut v =>
+            v.text_box("n", "#", .Fixed(98.0), .Hug, v.style(s.plain(12.0)))
+            line(mut v, "title", "Title", s.plain(12.0))
+            v.text_box("added", "Album", .Fixed(180.0), .Hug, v.style(s.plain(12.0)))
+            v.text_box("length", "Duration", .Fixed(96.0), .Hug, v.style(centered(s.plain(12.0))))
+            if !s.guest() { v.text_box("actions", "Actions", .Fixed(80.0), .Hug, v.style(centered(s.plain(12.0)))) }
+        }
+    }
+}
+
+fn artist_about(s: State, artist: Card, mut v: ui.View<Msg>) {
+    let p = s.theme
+    let Option.Some(a) = s.about_of(artist) else {
+        empty(s, mut v, if s.failed { "No biography available for this artist." } else { "Loading artist details…" })
+        return
+    }
+    let width = std.num.min<f32>(s.inner(), 720.0)
+    v.scroll(s.page_key(), page_box(24.0, 28.0)) { mut v =>
+        v.col("bio", ui.Box { w: .Fixed(width), gap: 14.0 }) { mut v =>
+            heading(s, mut v, "title", "About ${artist.title}", 18.0)
+            if a.summary.len() > 0 { v.text_box("summary", a.summary, .Fill, .Hug, v.style(type(14.0, MEDIUM, p.text))) }
+            if a.bio.len() == 0 { v.text_box("none", "No biography available for this artist.", .Fill, .Hug, v.style(s.plain(14.0))) }
+            let parts = [text.trim().clone() for text in std.text.split_views(a.bio, "\n")]
+            for i in 0..parts.len() { if parts[i].len() > 0 { v.text_box("p${i}", parts[i], .Fill, .Hug, v.style(s.plain(14.0))) } }
+        }
+        let facts: Vec<(str, str)> = []
+        for (name, value) in [
+            ("Origin", a.origin.clone()), (a.active_label.clone(), a.active.clone()), ("Type", a.kind.clone()),
+            ("Releases", if s.releases.len() > 0 { "${s.releases.len()}" } else { "" })
+        ] { if value.len() > 0 { facts.push((value.clone(), name.clone())) } }
+        if facts.len() > 0 {
+            v.row("facts", ui.Box { gap: 36.0 }) { mut v =>
+                for (value, name) in facts {
+                    v.col(name, ui.Box { w: .Hug, gap: 3.0 }) { mut v =>
+                        v.text("value", value, v.style(s.strong(16.0)))
+                        v.text("name", name, v.style(s.plain(12.0)))
+                    }
+                }
+            }
+        }
+        if a.genres.len() > 0 { pills(s, mut v, "genres", a.genres.view_of(), width) { name => .Genre(name.clone()) } }
+        v.row("links", ui.Box { gap: 10.0 }) { mut v =>
+            for (name, url) in a.links { outline(s, mut v, name, false, .OpenLink(url.clone())) }
+            outline(s, mut v, "Open in ${site(artist.uri())}", false, .OpenLink(web_link(artist.uri())))
+        }
+    }
+}

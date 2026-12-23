@@ -1,0 +1,208 @@
+/// What there is to hear before Spotify is connected. Spotify answers no one who isn't signed in,
+/// so this comes from Deezer's public catalog. It can be looked through but not played.
+namespace timbre
+
+const DEEZER: str = "https://api.deezer.com"
+/// What ids from Deezer start with, so that none is taken for one of Spotify's.
+const PUBLIC: str = "dz:"
+/// Playlists with fewer songs than this are mostly ones someone forgot about.
+const LEAST_SONGS: u64 = 20
+
+@derive(std.Json) struct DzArtist { id: u64, name: str, @std.Json(default: true) picture_big: Option<str>, @std.Json(default: true) picture_xl: Option<str> }
+@derive(std.Json) struct DzTrack {
+    id: u64
+    title: str
+    duration: u64
+    artist: DzArtist
+    @std.Json(default: true) contributors: Vec<DzArtist>
+    @std.Json(default: true) album: Option<DzAlbum>
+    @std.Json(default: true) explicit_lyrics: bool
+}
+@derive(std.Json) struct DzTracks { data: Vec<DzTrack>, @std.Json(default: true) next: Option<str> }
+@derive(std.Json) struct DzAlbum {
+    id: u64
+    title: str
+    @std.Json(default: true) cover_medium: Option<str>
+    @std.Json(default: true) cover_big: Option<str>
+    @std.Json(default: true) artist: Option<DzArtist>
+    @std.Json(default: true) release_date: Option<str>
+    @std.Json(default: true) record_type: Option<str>
+    @std.Json(default: true) nb_tracks: u64
+}
+/// An album or a playlist with its songs.
+@derive(std.Json) struct DzSongs { tracks: DzTracks }
+@derive(std.Json) struct DzAlbums { data: Vec<DzAlbum>, @std.Json(default: true) next: Option<str> }
+@derive(std.Json) struct DzArtists { data: Vec<DzArtist>, @std.Json(default: true) next: Option<str> }
+@derive(std.Json) struct DzUser { name: str }
+@derive(std.Json) struct DzPlaylist {
+    id: u64
+    title: str
+    @std.Json(default: true) description: Option<str>
+    @std.Json(default: true) picture_big: Option<str>
+    @std.Json(default: true) nb_tracks: u64
+    /// Who made it, by either name.
+    @std.Json(default: true) user: Option<DzUser>
+    @std.Json(default: true) creator: Option<DzUser>
+}
+@derive(std.Json) struct DzPlaylists { data: Vec<DzPlaylist>, @std.Json(default: true) next: Option<str> }
+@derive(std.Json) struct DzChart { tracks: DzTracks, artists: DzArtists, playlists: DzPlaylists }
+
+/// Whether the card is from Deezer, and so opens without an account.
+pub fn Card.is_public(c: Card) -> bool { c.id.starts_with(PUBLIC) }
+
+/// The jobs this can do while no account is connected.
+pub fn is_catalog(job: Job) -> bool { job is .Chart | .Open(_) | .Releases(_) | .People(_) | .Search(_) | .SearchMore { .. } | .SearchArtist { .. } | .Browse(_) }
+
+pub fn catalog_worker(jobs: std.sync.Channel<Job>, events: std.sync.Channel<Event>) needs { http.Client } {
+    loop {
+        let job = try { jobs.recv()? } catch { _ => return }
+        if jobs.is_closed() { return }
+        let said = try { catalog_job(move job)? } catch {
+            ApiError.Offline => .Some(Msg.Failed("You’re offline"))
+            _ => .Some(Msg.Failed("That didn’t load. Try again in a moment"))
+        }
+        if move said is .Some(msg) { let _ = events.send(.Say(move msg)) }
+    }
+}
+
+pub fn catalog_job(move job: Job) -> Option<Msg> needs { http.Client } fails { ApiError } {
+    match move job {
+        .Chart => {
+            let c = fetch<DzChart>("/chart/0?limit=30")?
+            .Some(.GotChart(Found { tracks: dz_tracks(c.tracks), artists: dz_artists(c.artists), playlists: dz_playlists(c.playlists, 1) }))
+        }
+        .Open(card) => {
+            let id = dz_id(card)
+            let (full, tracks) = match card.kind {
+                .Artist => (dz_artist(fetch<DzArtist>("/artist/${id}")?), dz_tracks(fetch<DzTracks>("/artist/${id}/top?limit=50")?))
+                .Playlist => (dz_playlist(fetch<DzPlaylist>("/playlist/${id}")?), dz_tracks(fetch<DzTracks>("/playlist/${id}/tracks?limit=500")?))
+                _ => {
+                    let full = dz_album(fetch<DzAlbum>("/album/${id}")?)
+                    // An album's own songs don't say what album they are on.
+                    let songs = [
+                        Track {
+                            album: full.title.clone(), album_id: full.id.clone(), cover: full.cover.clone(), ..t.clone()
+                        } for t in dz_tracks(fetch<DzTracks>("/album/${id}/tracks?limit=200")?)
+                    ]
+                    (move full, move songs)
+                }
+            }
+            .Some(.GotTracks { of: card, full: move full, tracks: move tracks })
+        }
+        .Releases(card) => {
+            let cards = [Card { sub: card.title.clone(), ..dz_album(a) } for a in fetch<DzAlbums>("/artist/${dz_id(card)}/albums?limit=100")?.data]
+            .Some(.GotReleases { of: card, cards: move cards })
+        }
+        .People(ids) => {
+            let out: Vec<Card> = []
+            for id in ids { if id.starts_with(PUBLIC) { out.push(dz_artist(fetch<DzArtist>("/artist/${id[PUBLIC.len()..id.len()]}")?)) } }
+            .Some(.GotPeople(move out))
+        }
+        .Search(query) => {
+            let found = Found {}
+            for tab in 1u64..5u64 { dz_find(mut found, query, tab, 0)? }
+            .Some(.GotFound { query, found: move found })
+        }
+        .SearchMore { query, tab, from } => {
+            let found = Found {}
+            dz_find(mut found, query, tab, from)?
+            .Some(.GotMore { query, tab, found: move found })
+        }
+        .SearchArtist { artist, query } => {
+            let all = Found {}
+            for tab in [1u64, 3u64] { dz_find(mut all, "${artist.title} ${query}", tab, 0)? }
+            let found = Found { tracks: [t.clone() for t in all.tracks if t.artists.any({ a => a.id == artist.id })], albums: [a.clone() for a in all.albums if a.artist_id == artist.id] }
+            .Some(.GotInArtist { query, found: move found })
+        }
+        .Browse(at) => {
+            let c = BROWSE[at]
+            let lists = dz_playlists(fetch<DzPlaylists>("/search/playlist?limit=50${asking(if c.playlists.len() > 0 { c.playlists } else { c.query })}")?, LEAST_SONGS)
+            lists.truncate(20)
+            let songs: Vec<Track> = if lists.len() > 0 { dz_tracks(fetch<DzTracks>("/playlist/${dz_id(lists[0])}/tracks?limit=50")?) } else { [] }
+            .Some(.GotBrowse { at, found: Found { tracks: move songs, playlists: move lists } })
+        }
+        _ => .None
+    }
+}
+
+/// Adds ten results after `from` of the kind on the search page's tab `tab`.
+fn dz_find(mut found: Found, query: str, tab: u64, from: u64) needs { http.Client } fails { ApiError } {
+    let end = "?limit=10&index=${from}${asking(query)}"
+    match tab {
+        1 => {
+            let page = fetch<DzTracks>("/search/track${end}")?
+            found.more[1] = page.next is .Some(_)
+            found.tracks = dz_tracks(page)
+        }
+        2 => {
+            let page = fetch<DzArtists>("/search/artist${end}")?
+            found.more[2] = page.next is .Some(_)
+            found.artists = dz_artists(page)
+        }
+        3 => {
+            let page = fetch<DzAlbums>("/search/album${end}")?
+            found.more[3] = page.next is .Some(_)
+            found.albums = [dz_album(a) for a in page.data]
+        }
+        _ => {
+            let page = fetch<DzPlaylists>("/search/playlist${end}")?
+            found.more[4] = page.next is .Some(_)
+            found.playlists = dz_playlists(page, 1)
+        }
+    }
+}
+
+/// `text` as the last field of a query.
+fn asking(text: str) -> str {
+    let query = "&"
+    std.url.push_query(mut query, "q", text)
+    query
+}
+
+fn fetch<T: std.Json>(path: str) -> T needs { http.Client } fails { ApiError } {
+    let req = try { http.ClientRequest.get("${DEEZER}${path}").with_header("User-Agent", AGENT)? } catch { _ => fail ApiError.Offline }
+    let reply = send(move req)?
+    if !reply.is_ok() { fail ApiError.Status { code: reply.status, reason: "" } }
+    // What went wrong comes as an answer too, which then can't be read as a `T`.
+    read<T>(move reply)?
+}
+
+fn dz_id(c: Card) -> str { if c.is_public() { c.id[PUBLIC.len()..c.id.len()].clone() } else { c.id.clone() } }
+
+fn dz_tracks(page: DzTracks) -> Vec<Track> {
+    let out: Vec<Track> = []
+    for t in page.data {
+        let artists: Vec<Ref> = [Ref { id: "${PUBLIC}${a.id}", name: a.name.clone() } for a in t.contributors]
+        if artists.len() == 0 { artists.push(Ref { id: "${PUBLIC}${t.artist.id}", name: t.artist.name.clone() }) }
+        let track = Track {
+            uri: "deezer:track:${t.id}", title: t.title.clone(), artist: std.text.join([a.name.clone() for a in artists], ", "), album: ""
+            cover: "", ms: t.duration * 1000, artists: move artists, explicit: t.explicit_lyrics
+        }
+        if t.album is .Some(a) {
+            track.album = a.title.clone()
+            track.album_id = "${PUBLIC}${a.id}"
+            track.cover = a.cover_medium.clone() ?? ""
+        }
+        out.push(move track)
+    }
+    out
+}
+
+fn dz_artist(a: DzArtist) -> Card { Card { kind: .Artist, id: "${PUBLIC}${a.id}", title: a.name.clone(), cover: a.picture_xl.clone() ?? "" } }
+fn dz_artists(page: DzArtists) -> Vec<Card> { [Card { cover: a.picture_big.clone() ?? "", ..dz_artist(a) } for a in page.data] }
+
+fn dz_album(a: DzAlbum) -> Card {
+    let kind = match a.record_type ?? "" { "single" | "ep" => "single", "compile" | "compilation" => "compilation", _ => "album" }
+    let card = Card { kind: .Album, id: "${PUBLIC}${a.id}", title: a.title.clone(), cover: a.cover_big.clone() ?? "", count: a.nb_tracks, year: year_of(a.release_date), group: kind.clone() }
+    if a.artist is .Some(by) {
+        card.sub = by.name.clone()
+        card.artist_id = "${PUBLIC}${by.id}"
+    }
+    card
+}
+
+fn dz_playlist(p: DzPlaylist) -> Card {
+    let by = if p.user is .Some(u) { u.name.clone() } else if p.creator is .Some(u) { u.name.clone() } else { "" }
+    Card { kind: .Playlist, id: "${PUBLIC}${p.id}", title: p.title.clone(), sub: by, cover: p.picture_big.clone() ?? "", count: p.nb_tracks, about: p.description.clone() ?? "" }
+}
+fn dz_playlists(page: DzPlaylists, least: u64) -> Vec<Card> { [dz_playlist(p) for p in page.data if p.nb_tracks >= least] }

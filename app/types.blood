@@ -1,0 +1,601 @@
+/// What the app knows, what can happen to it, and the work it asks for.
+namespace timbre
+
+/// An artist's id and name. The id is empty when only the name is known.
+@derive(Eq, std.Json) pub struct Ref { id: str, name: str }
+
+/// A song or a podcast episode.
+@derive(Eq, std.Json)
+pub struct Track {
+    uri: str
+    title: str
+    /// Its artists' names together, or its podcast's name.
+    artist: str
+    album: str
+    cover: str
+    ms: u64
+    /// When it came out or was added, as Spotify writes it.
+    added: str = ""
+    artists: Vec<Ref> = []
+    /// Its album, or its podcast.
+    album_id: str = ""
+    year: str = ""
+    explicit: bool = false
+    /// What an episode is about, how much of it was heard, and whether all of it was.
+    about: str = ""
+    heard: u64 = 0
+    finished: bool = false
+}
+
+@derive(Copy, Eq, std.Json) pub enum Kind { Playlist, Liked, Episodes, Album, Artist, Show, Folder, Repeat }
+
+/// Something with a cover that opens: a playlist, an album, an artist, a podcast or a folder.
+@derive(Eq, std.Json)
+pub struct Card {
+    kind: Kind
+    id: str
+    title: str
+    /// Its owner, artist or publisher.
+    sub: str = ""
+    cover: str = ""
+    count: u64 = 0
+    year: str = ""
+    /// For an artist's releases: `album`, `single`, `compilation` or `appears_on`.
+    group: str = ""
+    about: str = ""
+    artist_id: str = ""
+}
+
+@derive(Copy, Eq, std.Json) pub enum Repeat { Off, All, One }
+/// Until it is `Ready` there is no account, and so nothing to play. `Waiting` is for the browser.
+@derive(Copy, Eq) pub enum Session { Starting, SignedOut, Waiting, Ready }
+
+/// What the main area shows. `Browse` is a place in `BROWSE`.
+@derive(Eq) pub enum Place { Home, Library, Shelf(Kind), Open(Card), Episode(Track), Search, Browse(u64), Song, Settings }
+
+/// A page as it was left, to go back to.
+pub struct Stop { place: Place, tab: u64, scroll: f32, find: str, tracks: Vec<Track>, releases: Vec<Card> }
+
+/// What Spotify says is playing, on whichever device plays it.
+pub struct Playback {
+    track: Option<Track>
+    playing: bool = false
+    ms: u64 = 0
+    volume: u64 = 100
+    shuffle: bool = false
+    repeat: Repeat = .Off
+    device: str = ""
+    /// Such as "Lossless 24-bit", when this computer plays.
+    quality: str = ""
+}
+
+/// Whether this computer can play. `Pairing` waits for the user to pick it in a Spotify app.
+@derive(Copy, Eq) pub enum Phase { NeedsKey, Off, Downloading, Starting, Pairing, Ready, Failed }
+/// This computer as a Spotify device. `active` is when it is the one playing.
+pub struct Speaker { phase: Phase = .NeedsKey, active: bool = false, percent: u64 = 0, detail: str = "" }
+/// The Soloist that is installed, and how many days it still works.
+pub struct Build { version: str = "", days: u64 = 0 }
+
+pub struct Device { id: str, name: str, kind: str }
+
+pub struct Found {
+    tracks: Vec<Track> = []
+    artists: Vec<Card> = []
+    albums: Vec<Card> = []
+    playlists: Vec<Card> = []
+    shows: Vec<Card> = []
+    episodes: Vec<Track> = []
+    /// Whether Spotify has more songs, artists, albums and playlists, by the search page's tabs.
+    more: [bool; 5] = [false; 5]
+}
+
+/// Who worked on a song, and as what.
+pub struct Credit { name: str, roles: Vec<str> }
+/// What MusicBrainz knows of a song, and Wikidata of its first artist.
+pub struct Facts { genres: Vec<str> = [], credits: Vec<Credit> = [] }
+/// What Wikipedia, Wikidata and MusicBrainz know of an artist.
+pub struct About {
+    summary: str = ""
+    bio: str = ""
+    genres: Vec<str> = []
+    origin: str = ""
+    active: str = ""
+    /// What `active` is: when they were active, or born.
+    active_label: str = "Active"
+    /// "Person" or "Group".
+    kind: str = ""
+    /// What each page is called, and where it is.
+    links: Vec<(str, str)> = []
+}
+
+/// Which list a row on screen belongs to.
+@derive(Copy, Eq) pub enum Rows { Open, Chart, Found, Browse, InArtist, Similar, Played, Latest, Repeat, Episodes, Release }
+
+/// Work for the background tasks. `Lyrics` and `Cover` need no account, and neither do `Facts` and
+/// `About`. Those from `Play` to `IsLiked` go to a worker of their own, so none waits for a page to
+/// load, and those from `Resume` to `Enqueue` go to this computer's player while it is the one playing.
+pub enum Job {
+    Start
+    SignIn
+    SignOut
+    Sync
+    Me
+    Shelf(Kind)
+    Recent
+    /// The songs played most this month, and over the years.
+    Top
+    /// The newest releases of these artists.
+    NewReleases(Vec<Card>)
+    /// The newest episodes of these podcasts.
+    Latest(Vec<Card>)
+    /// What is popular, for the home page before an account is connected.
+    Chart
+    Open(Card)
+    Releases(Card)
+    /// These artists with their pictures, by id.
+    People(Vec<str>)
+    Episode(Track)
+    Similar { track: Track, genre: str }
+    Queue
+    Search(str)
+    /// The next results after `from` of the kind on tab `tab`.
+    SearchMore { query: str, tab: u64, from: u64 }
+    SearchArtist { artist: Card, query: str }
+    SearchPodcasts(str)
+    Browse(u64)
+    /// Looks for a cover for a browse category's tile.
+    Tile(u64)
+    /// `context` is what to play from, or empty for a list Spotify can't play by name. Then
+    /// `rest` is what follows `uri`. `here` plays it on this computer.
+    Play { context: str, uri: str, rest: Vec<str>, here: bool }
+    Resume(bool)
+    Skip { forward: bool }
+    Seek(u64)
+    Volume(u64)
+    Shuffle(bool)
+    Repeat(Repeat)
+    Enqueue(str)
+    Devices
+    /// Moves playing to the device `id`, where it goes on if `play`.
+    Transfer { id: str, play: bool }
+    IsLiked(Vec<str>)
+    Like { uris: Vec<str>, on: bool }
+    AddTo { playlist: Card, uris: Vec<str> }
+    RemoveFrom { playlist: Card, uris: Vec<str> }
+    /// Makes a playlist and puts `uris` in it.
+    NewPlaylist { name: str, uris: Vec<str> }
+    Lyrics(Track)
+    Cover(str)
+    Facts(Track)
+    About(Card)
+    OpenPage(str)
+    StartSound
+    /// Sets this computer up to play, with a new API key or the one it has.
+    SetUpSound(str)
+    UpdateSound
+    StopSound
+    PairAgain
+    Activate
+    PlayHere(str)
+}
+
+/// A picture on the GPU, and its width over its height.
+@derive(Copy) pub struct Cover { image: ui.ImageId, ratio: f32, tones: Tones }
+
+/// What a name is being typed for.
+pub enum Naming { Playlist(Vec<str>), Folder(Option<Card>), Rename(str) }
+
+pub enum Popup {
+    /// `from` is the row it was opened on, and `queued` its place in the queue.
+    Track { track: Track, from: Option<(Rows, u64)>, queued: Option<u64> }
+    /// What is playing, right-clicked, and the player's and the song page's buttons for more.
+    Now
+    NowMore
+    SongMore
+    Looks
+    Card(Card)
+    /// More for what the page shows.
+    List(Card)
+    /// More for the selected songs.
+    Chosen
+    AddTo(Vec<Track>)
+    Folders(Card)
+    Name(Naming)
+    /// Picks playlists for the folder with this id or, with none, what to pin.
+    Pick(Option<str>)
+    Section(Section)
+    Shelf(Shelf)
+    HomeFeed
+    Page
+    New
+    Sort
+    Group
+    Devices
+    Volume
+}
+
+/// An open popup, beside the button or point `x`, `y`, `w`, `h`.
+pub struct Menu { of: Popup, x: f32, y: f32, w: f32 = 0.0, h: f32 = 0.0 }
+
+/// A line of a menu.
+pub enum Entry {
+    Title(str)
+    Rule
+    /// Said, and not to be clicked.
+    Note(str)
+    Item { label: str, glyph: str, tint: Tint, msg: Msg, on: bool }
+}
+
+@derive(Copy) pub enum Tint { Accent, Text, Secondary, OnAccent, Muted, White, Danger }
+
+/// What is being dragged to another place in its list.
+@derive(Copy, Eq) pub enum Dragged { Queue, Section, Shelf, Playlist }
+@derive(Copy) pub struct Drag { of: Dragged, from: u64, to: u64, dy: f32, x: f32 = 0.0, y: f32 = 0.0 }
+
+pub enum Msg {
+    SignIn
+    SignOut
+    Session(Session)
+    Resized { w: f32, h: f32 }
+    /// Nothing changed; the loop has other work to look at.
+    /// The time, in nanoseconds of the monotonic clock.
+    Clock(u64)
+    /// The window was closed, and is to stay in the tray if there is one.
+    Close
+    /// Shows the window, or hides it when it is the one in use.
+    Raise
+    ToggleWindow
+    Quit
+    /// The tray is there, or isn't.
+    Tray(bool)
+    Failed(str)
+    /// A command to what plays didn't work, so what the app shows may be wrong.
+    Missed(str)
+    /// Spotify ended the sign-in.
+    Ended
+    Said(str)
+
+    GotMe { name: str, photo: str }
+    GotShelf { kind: Kind, cards: Vec<Card> }
+    GotRecent { cards: Vec<Card>, tracks: Vec<Track> }
+    GotTop { month: Vec<Track>, years: Vec<Track> }
+    GotNew(Vec<Card>)
+    GotChart(Found)
+    GotLatest(Vec<Track>)
+    /// `full` is `of` with all there is to know of it.
+    GotTracks { of: Card, full: Card, tracks: Vec<Track> }
+    GotReleases { of: Card, cards: Vec<Card> }
+    GotPeople(Vec<Card>)
+    GotEpisode(Track)
+    GotSimilar { uri: str, tracks: Vec<Track> }
+    GotPlayback(Playback)
+    GotQueue(Vec<Track>)
+    GotSpeaker(Speaker)
+    GotBuild(Build)
+    /// What this computer is playing.
+    GotLocal(Playback)
+    /// Spotify would not start this song on this computer, so its player is asked directly.
+    NotHere(str)
+    GotFound { query: str, found: Found }
+    GotMore { query: str, tab: u64, found: Found }
+    GotInArtist { query: str, found: Found }
+    GotPodcasts { query: str, found: Found }
+    GotBrowse { at: u64, found: Found }
+    GotTile { at: u64, covers: Vec<str> }
+    NoTile
+    GotDevices(Vec<Device>)
+    GotLiked { uris: Vec<str>, liked: Vec<bool> }
+    GotPlaylist { playlist: Card, added: u64 }
+    /// A change Spotify didn't take, so its lists are read again.
+    Undone(str)
+    GotLyrics { uri: str, lyrics: Lyrics }
+    GotFacts { uri: str, facts: Facts }
+    GotAbout { id: str, about: About }
+    GotCover { url: str, cover: Cover }
+
+    Go(Place)
+    Back
+    Forward
+    /// Loads the page again after it failed.
+    Again
+    /// Closes or clears the topmost thing that can be.
+    Escape
+    Tab(u64)
+    /// Whether the keyboard is in a text field, so that letters aren't shortcuts.
+    Typing(bool)
+    Scroll { dy: f32, smooth: bool }
+
+    SetLook(Look)
+    TogglePins
+    TogglePlaylists
+    TogglePin(Card)
+    MoveSection { section: Section, by: i64 }
+    ResetSections
+    MoveShelf { shelf: Shelf, by: i64 }
+    PinShelf(Shelf)
+    HideShelf(Shelf)
+    /// Moves the home page's row `name` by `by` cards, stopping at `most`.
+    Step { name: str, by: i64, most: i64 }
+    /// Row `from` was dragged by `dy`, which has its top left at `x` and `y` in the window.
+    Drag { of: Dragged, from: u64, dy: f32, x: f32, y: f32, done: bool }
+
+    ToggleQueue
+    ListView(bool)
+    SortBy(Sort)
+    GroupBy(Group)
+    LibraryQuery(str)
+    ToggleFolder { folder: str, card: Card }
+    DeleteFolder(str)
+    NameText(str)
+    PickText(str)
+    /// Uses the name that was typed.
+    Named
+    /// In the list of playlists to add songs to: marks one, opens a folder, or starts a new one.
+    PickList(str)
+    PickFolder(str)
+    Making(bool)
+    MadeText(str)
+    PickDone
+
+    ShowSong { lyrics: bool }
+    SongTab(u64)
+    /// Turns the wheel over the lyrics. `follow` is where they are without it, and `most` their end.
+    ScrollLyrics { dy: f32, follow: f32, most: f32 }
+    /// Turns the wheel over another of the song's panes.
+    RollPane { dy: f32, most: f32 }
+    ToggleSizing
+    ToggleSync
+    LyricSize(f32)
+
+    Query(str)
+    SearchFocused
+    /// Searches at once for what is typed.
+    SearchNow
+    FocusSearch
+    ForgetSearch(str)
+    ForgetSearches
+    MoreResults
+    /// Opens or closes the search in the open artist or list.
+    Find(bool)
+    FindText(str)
+    PodcastQuery(str)
+    /// Browses a genre by name, or searches for it.
+    Genre(str)
+    AlbumList(bool)
+    Expand(str)
+    ToggleOldest
+    ToggleSavedOnly
+    ReadMore
+
+    Play { list: Vec<Track>, at: u64, context: str }
+    PlayRow { of: Rows, at: u64 }
+    /// Plays a card without opening it.
+    PlayCard(Card)
+    PlayOpen
+    ShuffleOpen
+    PlayQueued(u64)
+    TogglePlay
+    Pause
+    Skip { forward: bool }
+    SeekTo(u64)
+    DragSeek(f32)
+    DropSeek(f32)
+    SeekBy(i64)
+    SetVolume(f32)
+    DropVolume(f32)
+    VolumeBy(i64)
+    ToggleMute
+    ToggleShuffle
+    CycleRepeat
+
+    Popup(Menu)
+    ClosePopup
+    PlayNext(Track)
+    Enqueue(Vec<Track>)
+    EnqueueOpen
+    Unqueue(u64)
+    QueueFirst(u64)
+    ResetQueue
+    RefreshQueue
+
+    Choose(str)
+    ChooseAll
+    ChooseNone
+    Like(Vec<Track>)
+    LikeCard(Card)
+    AddTo { playlist: Card, tracks: Vec<Track> }
+    RemoveFrom { playlist: Card, uris: Vec<str> }
+    Transfer(str)
+    CopyLink(Track)
+    CopyCard(Card)
+    OpenLink(str)
+    CloseToast
+
+    SoundKey(str)
+    SetUpSound
+    UpdateSound
+    StopSound
+    PairAgain
+    Activate
+    GetKey
+    ChangeKey
+}
+
+pub struct State {
+    theme: Palette
+    fade: Option<Fade> = .None
+    /// The desktop's own colors and what its theme is called, for Settings.
+    desktop: Palette
+    desktop_name: str = ""
+    prefs: Prefs = Prefs {}
+    session: Session = .Starting
+    /// What was on screen when the app last closed, shown until Spotify says what is new.
+    kept: Option<Kept> = .None
+    /// Whether there is a tray to close to, and whether the window is there now.
+    tray: bool = false
+    hidden: bool = false
+    /// Whether the window is to come to the front.
+    raised: bool = false
+    w: f32 = 1180.0
+    h: f32 = 780.0
+    now_ns: u64 = 0
+    /// Today, counted from 1970.
+    day: u64 = 0
+    /// Whether the moving bars beside the song that plays are on screen.
+    dancing: bool = false
+    icons: Map<str, ui.ImageId> = Map.new()
+    covers: Map<str, Cover> = Map.new()
+    /// What was already asked for, so each is loaded once.
+    asked: Map<str, bool> = Map.new()
+    /// The covers the page needs.
+    wanted: Vec<str> = []
+    me: str = ""
+    photo: str = ""
+
+    place: Place = .Home
+    back: Vec<Stop> = []
+    forward: Vec<Stop> = []
+    /// Counts page changes, so each page starts at its top.
+    visit: u64 = 0
+    tab: u64 = 0
+    scroll: f32 = 0.0
+    smooth: bool = true
+    typing: bool = false
+    show_queue: bool = false
+    steps: Map<str, i64> = Map.new()
+    drag: Option<Drag> = .None
+    /// The row that was let go of last, until it has landed at `landed_ns`.
+    landed: Option<(Dragged, u64)> = .None
+    landed_ns: u64 = 0
+
+    playlists: Vec<Card> = []
+    albums: Vec<Card> = []
+    artists: Vec<Card> = []
+    shows: Vec<Card> = []
+    recent: Vec<Card> = []
+    fresh: Vec<Card> = []
+    /// The songs played last, most this month, and most over the years.
+    played_last: Vec<Track> = []
+    month: Vec<Track> = []
+    years: Vec<Track> = []
+    /// The newest episodes of the user's podcasts.
+    latest: Vec<Track> = []
+    /// Artists with their pictures, by id.
+    people: Map<str, Card> = Map.new()
+
+    /// The tracks of the open card, and its releases when it is an artist.
+    tracks: Vec<Track> = []
+    /// Which of `tracks` show, in the order they show.
+    listed: Vec<u64> = []
+    releases: Vec<Card> = []
+    loading: bool = true
+    /// Whether something the page asked for didn't come.
+    failed: bool = false
+    finding: bool = false
+    find: str = ""
+    find_ns: u64 = 0
+    in_artist: Found = Found {}
+    /// The URIs of the selected songs.
+    chosen: Vec<str> = []
+    oldest: bool = false
+    saved_only: bool = false
+    album_list: bool = false
+    /// The release whose songs show under it.
+    expanded: str = ""
+    expanded_tracks: Vec<Track> = []
+    about: About = About {}
+    about_for: str = ""
+    read_more: bool = false
+    /// What is in the user's library, by URI: songs, episodes, albums, artists, podcasts.
+    liked: Map<str, bool> = Map.new()
+
+    /// What is popular, for those without an account.
+    chart: Found = Found {}
+    query: str = ""
+    query_ns: u64 = 0
+    searched: str = ""
+    found: Found = Found {}
+    /// Whether the last page of each kind was full, so there may be more.
+    more: [bool; 5] = [false; 5]
+    /// How many pages of each kind were asked for.
+    pages: [u64; 5] = [1; 5]
+    loading_more: bool = false
+    browse: Found = Found {}
+    browsed: Option<u64> = .None
+    tiles: Vec<TileCover> = []
+    /// When to look for the next tile's cover, or nothing while one is being looked for.
+    tile_ns: Option<u64> = .Some(0)
+    library_query: str = ""
+    podcast_query: str = ""
+    podcast_ns: u64 = 0
+    podcasts: Found = Found {}
+    podcasts_for: str = ""
+
+    now: Playback = Playback { track: .None }
+    /// What the song plays from, to mark that list as the one playing.
+    context: str = ""
+    /// When `now.ms` was true, on the monotonic clock.
+    heard_ns: u64 = 0
+    /// Where the seek bar is held, from 0 to 1.
+    held: Option<f32> = .None
+    /// The volume before muting.
+    loud: u64 = 70
+    /// After a control is used, older answers from Spotify are ignored until this time.
+    settle_ns: u64 = 0
+    /// When to ask Spotify again what is playing.
+    poll_ns: u64 = 0
+    /// Whether the last question went unanswered.
+    offline: bool = false
+    queue: Vec<Track> = []
+    /// Whether the user has changed the queue. Spotify can't be told, so the app plays it.
+    own_queue: bool = false
+    /// When this computer's player was last asked for the whole queue.
+    queue_ns: u64 = 0
+    /// How many at the front of `queue` the user added.
+    added: u64 = 0
+    devices: Vec<Device> = []
+    speaker: Speaker = Speaker {}
+    build: Build = Build {}
+    /// The API key being typed.
+    sound_key: str = ""
+    /// Whether a new key is being asked for while the old one still works.
+    new_key: bool = false
+    /// The song just started, until its player says so or `settle_ns`.
+    awaited: str = ""
+
+    lyrics: Lyrics = .Missing
+    lyrics_for: str = ""
+    /// Lyrics found before, by song.
+    lyrics_kept: Map<str, Lyrics> = Map.new()
+    facts: Option<Facts> = .None
+    facts_for: str = ""
+    similar: Option<Vec<Track>> = .None
+    similar_for: str = ""
+    /// The song's page shows only its tabs, with its cover and title folded away.
+    docked: bool = true
+    sizing: bool = false
+    /// How far a pane other than the lyrics is scrolled.
+    pane: f32 = 0.0
+    /// How far the lyrics are scrolled from the current line, until `nudge_ns`.
+    nudge: f32 = 0.0
+    nudge_ns: u64 = 0
+
+    menu: Option<Menu> = .None
+    /// What is typed in an open popup.
+    name: str = ""
+    /// The playlists marked to add songs to, the folder that is open there, and the new playlist's name.
+    picked: Vec<str> = []
+    picked_folder: str = ""
+    making: bool = false
+    made: str = ""
+    /// The folder the playlist being made goes in.
+    made_in: str = ""
+    toast: str = ""
+    toast_ns: u64 = 0
+    /// Whether the toast offers to connect Spotify.
+    inviting: bool = false
+    jobs: Vec<Job> = []
+    /// Work for this computer's player.
+    sound: Vec<Job> = []
+    clipboard: Option<str> = .None
+}

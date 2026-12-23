@@ -1,0 +1,15 @@
+namespace timbre.lyrics_tests
+
+test "timed lyrics come out in order, one line for each stamp" {
+    let source = "[ar:Someone]\n[00:12.50]Second\n[00:01.2][01:00.123] Chorus \n\nno stamp\n[00:20.00]\n"
+    let lines = timbre.parse_lrc(source)
+    assert [l.ms for l in lines] == [1200, 12_500, 20_000, 60_123]
+    assert [l.text.clone() for l in lines] == ["Chorus", "Second", "", "Chorus"]
+}
+
+test "the current line is the last one that has started" {
+    let lines = timbre.parse_lrc("[00:01.00]One\n[00:02.00]Two")
+    assert timbre.current_line(lines, 999) is .None
+    assert timbre.current_line(lines, 1000) == .Some(0)
+    assert timbre.current_line(lines, 90_000) == .Some(1)
+}

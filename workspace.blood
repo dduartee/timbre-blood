@@ -1,0 +1,31 @@
+/// Blood's own packages are workspace members, not dependencies: the Linux
+/// `ui` host doesn't build as an external package in 0.0.19 (issue 229).
+/// `scripts/setup` rewrites their batch paths, which start at this folder.
+Workspace {
+    toolchain: "0.0.19"
+    // Only what the app uses. The editor's language server loads and indexes every member.
+    members: [
+        "app"
+        "shots"
+        "vendor/blood/pkg/abi"
+        "vendor/blood/pkg/color"
+        "vendor/blood/pkg/http"
+        "vendor/blood/pkg/http/tls"
+        "vendor/blood/pkg/image"
+        "vendor/blood/pkg/schedule"
+        "vendor/blood/pkg/svg"
+        "vendor/blood/pkg/tar"
+        "vendor/blood/pkg/tls"
+        "vendor/blood/pkg/tls/io"
+        "vendor/blood/pkg/toml"
+        "vendor/blood/pkg/ui"
+        "vendor/blood/pkg/ui/app"
+        "vendor/blood/pkg/ui/authority"
+        "vendor/blood/pkg/ui/doc"
+        "vendor/blood/pkg/ui/handoff"
+        "vendor/blood/pkg/ui/render_plan"
+        "vendor/blood/pkg/ui/tokens"
+        "vendor/blood/pkg/verify"
+        "vendor/blood/pkg/xml"
+    ]
+}

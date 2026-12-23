@@ -1,0 +1,176 @@
+/// Podcasts: the user's shows, a show's episodes, and one episode.
+namespace timbre
+
+const TOPICS: [str; 8] = ["Technology", "Comedy", "History", "Science", "Business", "True Crime", "Music", "News"]
+
+fn podcasts_page(s: State, mut v: ui.View<Msg>) {
+    let query = s.podcast_query.trim()
+    v.col("shelf", ui.Box { h: .Fill, pad: ui.Insets { top: 60.0 } }) { mut v =>
+        v.row("tools", ui.Box { h: .Fixed(52.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(INSET, 0.0) }) { mut v =>
+            line(mut v, "title", "Podcasts", s.strong(28.0))
+            v.row("box", ui.Box { w: .Fixed(290.0) }) { mut v =>
+                search_box(
+                    s, mut v, "filter", "Search podcasts & episodes…", s.podcast_query, 34.0,
+                    if s.podcast_query.len() > 0 { .Some(.PodcastQuery("")) } else { .None }
+                ) { move text => .PodcastQuery(move text) }
+            }
+        }
+        if query.len() > 0 {
+            let (shows, episodes) = (s.podcasts.shows.clone(), s.podcasts.episodes.clone())
+            if s.podcasts_for != query || shows.len() + episodes.len() == 0 {
+                empty(s, mut v, if s.podcasts_for == query { "No podcasts match “${query}”" } else { "Searching podcasts…" })
+                return
+            }
+            v.scroll(s.page_key(), rows_page_box(14.0, 26.0)) { mut v =>
+                if shows.len() > 0 { v.col("shows", inset(14.0)) { mut v =>
+                    heading(s, mut v, "title", "Shows", 18.0)
+                    card_grid(s, mut v, "grid", shows.view_of(), s.columns(), s.inner(), 14.0, 16.0, Tile { padded: true })
+                } }
+                if episodes.len() > 0 { episode_list(s, mut v, "Episodes", episodes.view_of(), .Episodes) }
+            }
+            return
+        }
+        v.scroll(s.page_key(), rows_page_box(14.0, 26.0)) { mut v =>
+            if s.shows.len() == 0 {
+                v.col("none", ui.Box { gap: 14.0, pad: ui.Insets { left: 8.0, top: 40.0, right: 8.0 } }) { mut v =>
+                    heading(s, mut v, "title", "No followed podcasts yet", 20.0)
+                    v.text_box("about", "Pick a topic to find one.", .Fill, .Hug, v.style(s.plain(13.5)))
+                    pills(s, mut v, "topics", TOPICS, s.inner()) { name => .PodcastQuery(name.clone()) }
+                }
+            } else {
+                v.col("shows", inset(14.0)) { mut v =>
+                    heading(s, mut v, "title", "Your Shows", 18.0)
+                    card_grid(s, mut v, "grid", s.shows.view_of(), if s.show_queue { 5 } else { 7 }, s.inner(), 14.0, 16.0, Tile { badge: true })
+                }
+            }
+            if s.latest.len() > 0 { episode_list(s, mut v, "Latest Episodes", s.latest.view_of(), .Latest) }
+        }
+    }
+}
+
+fn episode_list(s: State, mut v: ui.View<Msg>, title: str, episodes: [Track], of: Rows) {
+    v.col(title, ui.Box { gap: 8.0 }) { mut v =>
+        v.col("head", inset(0.0)) { mut v => heading(s, mut v, "title", title, 18.0) }
+        for i in 0..episodes.len { episode_row(s, mut v, i, episodes[i], of, .Page) }
+    }
+}
+
+/// An episode with what it is about.
+fn episode_row(s: State, mut v: ui.View<Msg>, i: u64, t: Track, of: Rows, turn: Turn) {
+    let p = s.theme
+    let current = s.is_current(t)
+    // What two lines hold, as text that is cut off has no ellipsis of its own.
+    let room = s.inner() - 268.0 - (if of is .Open && s.has_side() { s.side_width() + 36.0 } else { 0.0 })
+    let style = v.style(ui.Style { radius: s.theme.round, bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover) })
+    v.row_ix(i, ui.Box { h: .Fixed(EPISODE), gap: 16.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style }) { mut v =>
+        v.on_click(.Go(.Episode(t.clone())))
+        cover(s, mut v, "cover", t.cover, 84.0, 6.0)
+        v.col("text", ui.Box { gap: 5.0 }) { mut v =>
+            line(mut v, "title", t.title, type(15.0, SEMIBOLD, if current { p.accent } else { p.text }))
+            v.row("meta", ui.Box { h: .Fixed(16.0), gap: 6.0, align: .Center }) { mut v =>
+                if t.explicit { explicit_mark(s, mut v) }
+                line(mut v, "text", t.facts(!(of is .Open) || (if s.open_card() is .Some(c) { c.kind is .Episodes } else { false })), type(12.0, REGULAR, p.muted))
+            }
+            if t.about.len() > 0 { v.text_box("about", snippet(t.about, (room / 3.1).to_u64()), .Fill, .Fixed(34.0), v.style(s.plain(12.5))) }
+        }
+        v.row("actions", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+            heart(s, mut v, t, 32.0)
+            icon_button(s, mut v, "Add to queue", "queue-add", .Secondary, 32.0, 18.0, .Enqueue([t.clone()]))
+            play_button(s, mut v, "play", 32.0, 13.0, current && s.now.playing, false, .PlayRow { of, at: i })
+        }
+    }
+    v.on_input { move e => row_input(e, t, of, i, turn) }
+}
+
+/// The episodes of a podcast, or those the user saved.
+fn episodes_page(s: State, card: Card, mut v: ui.View<Msg>) {
+    let offset = s.scroll_offset(mut v)
+    let show = card.kind is .Show
+    v.row("list", ui.Box { h: .Fill, gap: 36.0, pad: ui.Insets.xy(INSET, 0.0) }) { mut v =>
+        v.stack("main", ui.Box { h: .Fill }) { mut v =>
+            v.list("rows", ui.Box { h: .Fill }, s.list_at(offset)) { mut v =>
+                if s.rows_at(offset).0 == 0 { episodes_head(s, card, mut v) }
+                list_rows(s, offset, mut v) { mut v, i, t => episode_row(s, mut v, i, t, .Open, .List) }
+            }
+            v.on_input { move e => wheel(e) }
+            if !show && s.tracks.len() == 0 && !s.loading && !s.failed {
+                v.col("none", ui.Box { gap: 12.0, pad: ui.Insets { left: 8.0, top: HEAD + 16.0 } }) { mut v =>
+                    v.text("text", "No saved episodes yet", v.style(s.plain(14.0)))
+                    pill(s, mut v, "Browse Podcasts", false, .Go(.Shelf(.Show)))
+                }
+            } else { list_empty(s, mut v) }
+        }
+        if show && s.has_side() {
+            let width = s.side_width()
+            v.scroll("side", ui.Box { w: .Fixed(width), h: .Fill, gap: 20.0, pad: ui.Insets { top: 64.0, bottom: 32.0 } }) { mut v =>
+                wide_picture(s, mut v, "art", card.cover, "podcasts", width, width, 0.5, ui.Style { radius: s.theme.round, shadow_blur: 32.0, shadow_dy: 12.0, shadow_alpha: 0.4 })
+                if card.about.len() > 0 {
+                    heading(s, mut v, "title", "About", 16.0)
+                    v.text_box("about", card.about, .Fill, .Hug, v.style(s.plain(13.0)))
+                }
+            }
+        }
+    }
+    scrollbar(s, offset, 56.0, mut v)
+}
+
+fn episodes_head(s: State, card: Card, mut v: ui.View<Msg>) {
+    let show = card.kind is .Show
+    v.col("head", ui.Box { h: .Fixed(HEAD), pad: ui.Insets { top: 62.0 } }) { mut v =>
+        line(mut v, "title", card.title, s.strong(30.0))
+        v.spacer("gap", .Fill, .Fixed(8.0))
+        let count = if s.tracks.len() > 0 { counted(s.tracks.len(), "episode", "episodes") } else { "" }
+        line(mut v, "about", if show && card.sub.len() > 0 { card.sub } else { count }, s.plain(13.5))
+        v.spacer("gap2", .Fill, .Fixed(14.0))
+        if show {
+            v.row("follow", ui.Box { h: .Fixed(34.0), gap: 8.0, align: .Center }) { mut v =>
+                pill(s, mut v, if s.saved(card) { "Following" } else { "Follow" }, s.saved(card), .LikeCard(card.clone()))
+                icon_opener(s, mut v, "More", "more", .Secondary, 34.0, 18.0, .List(card.clone()))
+            }
+        }
+        v.space()
+        v.row("bar", ui.Box { h: .Fixed(40.0), gap: 6.0, align: .Center }) { mut v =>
+            tool(s, mut v, "Order", "sort", if s.oldest { "Oldest first" } else { "Newest first" }, false, .ToggleOldest)
+            if show { tool(s, mut v, "Which episodes", "filter", if s.saved_only { "Saved" } else { "All Episodes" }, false, .ToggleSavedOnly) }
+            v.space()
+            find_box(s, mut v, "Search episodes", 220.0)
+        }
+        rule(s, mut v, "line")
+        v.spacer("gap3", .Fill, .Fixed(6.0))
+    }
+}
+
+fn episode_page(s: State, t: Track, mut v: ui.View<Msg>) {
+    let p = s.theme
+    let current = s.is_current(t)
+    v.scroll(s.page_key(), page_box(66.0, 0.0)) { mut v =>
+        v.row("cols", ui.Box { gap: 36.0 }) { mut v =>
+            v.col("text", ui.Box { gap: 14.0 }) { mut v =>
+                v.text_box("title", t.title, .Fill, .Hug, v.style(s.strong(28.0)))
+                v.row("about", ui.Box { h: .Fixed(18.0), gap: 6.0, align: .Center }) { mut v =>
+                    if t.explicit { explicit_mark(s, mut v) }
+                    if t.maker() is .Some(show) {
+                        link(s, mut v, "show", t.artist, type(13.5, MEDIUM, p.text), .Go(.Open(show.clone())))
+                    } else {
+                        v.text("show", t.artist, v.style(type(13.5, MEDIUM, p.text)))
+                    }
+                    line(mut v, "facts", "·  ${t.facts(false)}", s.plain(13.5))
+                }
+                v.row("actions", ui.Box { h: .Fixed(44.0), gap: 8.0, align: .Center }) { mut v =>
+                    play_button(s, mut v, "play", 40.0, 16.0, current && s.now.playing, true, if current { .TogglePlay } else { .Play { list: [t.clone()], at: 0, context: "" } })
+                    heart(s, mut v, t, 34.0)
+                    icon_button(s, mut v, "Add to queue", "queue-add", .Secondary, 34.0, 18.0, .Enqueue([t.clone()]))
+                    icon_button(s, mut v, "Copy link", "copy", .Secondary, 34.0, 18.0, .CopyLink(t.clone()))
+                }
+                heading(s, mut v, "what", "About this episode", 16.0)
+                v.text_box("words", if t.about.len() > 0 { t.about } else { "This episode has no description." }, .Fill, .Hug, v.style(s.plain(13.5)))
+            }
+            if s.has_side() {
+                wide_picture(
+                    s, mut v, "art", t.cover, "podcasts", s.side_width(), s.side_width(), 0.5,
+                    ui.Style { radius: s.theme.round, shadow_blur: 32.0, shadow_dy: 12.0, shadow_alpha: 0.4 }
+                )
+            }
+        }
+    }
+}

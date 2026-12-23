@@ -1,0 +1,75 @@
+/// Synced lyrics in the LRC format.
+namespace timbre
+
+@derive(Eq)
+pub struct LyricLine { ms: u64, text: str }
+
+pub enum Lyrics {
+    Loading
+    Missing
+    /// The site couldn't be reached.
+    Unreachable
+    /// A song nobody sings in.
+    Instrumental
+    /// Lyrics with no times: shown, but they don't follow the song.
+    Plain(Vec<str>)
+    Synced(Vec<LyricLine>)
+}
+
+/// The timed lines of `source` in order. A line with several stamps repeats at each of them, and
+/// tags such as `[ar:...]` are dropped. `[offset:...]` moves them all.
+pub fn parse_lrc(source: str) -> Vec<LyricLine> {
+    let lines: Vec<LyricLine> = []
+    let offset: i64 = 0
+    for raw in std.text.split_views(source, "\n") {
+        let rest = raw.trim()
+        let stamps: Vec<u64> = []
+        while rest.starts_with("[") {
+            let Option.Some(end) = find(rest, "]") else { break }
+            let Option.Some(ms) = parse_stamp(rest[1..end]) else { break }
+            stamps.push(ms)
+            rest = rest[end + 1..rest.len()].trim()
+        }
+        if std.text.lower(rest).starts_with("[offset:") && rest.ends_with("]") {
+            let by = rest[8..rest.len() - 1].trim()
+            let ms = (number(by.clone().replace("-", "").replace("+", "")) ?? 0).to_i64()
+            offset = if by.starts_with("-") { 0 - ms } else { ms }
+        }
+        for ms in stamps { lines.push(LyricLine { ms, text: rest.clone() }) }
+    }
+    for l in mut lines { l.ms = std.num.max<i64>(l.ms.to_i64() + offset, 0).to_u64() }
+    lines.sort_by { (a: LyricLine, b: LyricLine) -> Ordering => a.ms.cmp(b.ms) }
+    lines
+}
+
+/// The line being sung at `ms`, if the first has started.
+pub fn current_line(lines: [LyricLine], ms: u64) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..lines.len {
+        if lines[i].ms > ms { break }
+        found = .Some(i)
+    }
+    found
+}
+
+/// `mm:ss`, `mm:ss.xx` or `mm:ss.xxx` in milliseconds.
+priv fn parse_stamp(s: str) -> Option<u64> {
+    let colon = find(s, ":")?
+    let dot = find(s, ".") ?? s.len()
+    if dot < colon { return .None }
+    let minutes = number(s[0..colon])?
+    let seconds = number(s[colon + 1..dot])?
+    let fraction: u64 = 0
+    let unit: u64 = 100
+    for i in dot + 1..s.len() {
+        let c = s.byte(i)
+        if c < 48u8 || c > 57u8 { return .None }
+        fraction += (c - 48u8).to_u64() * unit
+        unit = unit / 10
+    }
+    .Some(minutes * 60_000 + seconds * 1000 + fraction)
+}
+
+pub fn number(s: str) -> Option<u64> { try { .Some(std.text.parse_u64(s)?) } catch { _ => .None } }
+
+pub fn find(s: str, needle: str) -> Option<u64> { try { .Some(s.find(needle)?) } catch { _ => .None } }

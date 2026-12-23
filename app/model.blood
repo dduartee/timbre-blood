@@ -1,0 +1,1734 @@
+/// How each message changes what the app knows. Nothing here does I/O: `update` leaves work for the
+/// network in `State.jobs`, and `main` hands it to the workers.
+namespace timbre
+
+pub const SECOND: u64 = 1_000_000_000
+/// How many covers a page can have, which leaves room for the icons.
+const COVERS: u64 = 400
+/// How many covers stay loaded, for the pages gone back to, when the page needs fewer.
+const SPARE_COVERS: u64 = 96
+/// How many playlists the sidebar shows.
+const SIDE_LISTS: u64 = 6
+/// How many pages Back remembers.
+const STOPS: u64 = 32
+/// How many songs Soloist names when its queue moves on.
+const TOLD: u64 = 10
+/// How many songs' lyrics are kept.
+const LYRICS: u64 = 64
+pub const ROW: f32 = 56.0
+pub const EPISODE: f32 = 116.0
+pub const BAR: f32 = 78.0
+/// What is above the first row of an open list.
+pub const HEAD: f32 = 240.0
+/// What is above the first row of the artist's songs, and above that list.
+pub const SONGS_HEAD: f32 = 82.0
+pub const BANNER: f32 = 250.0
+/// The artist page's tabs.
+pub const SONGS_TAB: u64 = 5
+pub const ABOUT_TAB: u64 = 6
+/// The home page's tabs.
+pub const PODCASTS_TAB: u64 = 2
+
+/// Whether no account is connected. A guest can look through Deezer's catalog, but plays nothing.
+pub fn State.guest(s: State) -> bool { !(s.session is .Ready) }
+
+// What is on screen
+
+/// The artist whose page is open.
+pub fn State.artist(s: State) -> Option<Card> {
+    if s.place is .Open(card) { if card.kind is .Artist { return .Some(card.clone()) } }
+    .None
+}
+
+pub fn State.open_card(s: State) -> Option<Card> { if s.place is .Open(card) { .Some(card.clone()) } else { .None } }
+
+pub fn Card.same(c: Card, other: Card) -> bool { c.kind == other.kind && c.id == other.id }
+
+/// What Spotify calls the card, for those it can play by name, or Deezer.
+pub fn Card.uri(c: Card) -> str {
+    if c.is_public() { return "deezer:${match c.kind { .Playlist => "playlist", .Artist => "artist", _ => "album" }}:${dz_id(c)}" }
+    match c.kind {
+        .Playlist => "spotify:playlist:${c.id}"
+        .Album => "spotify:album:${c.id}"
+        .Show => "spotify:show:${c.id}"
+        .Artist => "spotify:artist:${c.id}"
+        .Liked => "liked"
+        .Episodes => "episodes"
+        .Repeat => "repeat"
+        .Folder => "folder:${c.id}"
+    }
+}
+
+/// The page for `uri` on the site it is from.
+pub fn web_link(uri: str) -> str {
+    if uri.starts_with("deezer:") { return "https://www.deezer.com/${uri[7..uri.len()].clone().replace(":", "/")}" }
+    if !uri.starts_with("spotify:") { return "" }
+    "https://open.spotify.com/${uri[8..uri.len()].clone().replace(":", "/")}"
+}
+
+pub fn Track.is_episode(t: Track) -> bool { t.uri.starts_with("spotify:episode:") }
+
+/// The artist, or the podcast, that `t` is by.
+pub fn Track.maker(t: Track) -> Option<Card> {
+    if t.is_episode() { return if t.album_id.len() > 0 { .Some(Card { kind: .Show, id: t.album_id.clone(), title: t.artist.clone() }) } else { .None } }
+    if t.artists.len() == 0 { return .None }
+    .Some(t.artists[0].card())
+}
+
+pub fn Track.album_card(t: Track) -> Option<Card> {
+    if t.is_episode() || t.album_id.len() == 0 { return .None }
+    .Some(Card { kind: .Album, id: t.album_id.clone(), title: t.album.clone(), sub: t.artist.clone(), cover: t.cover.clone(), year: t.year.clone() })
+}
+
+pub fn Ref.card(r: Ref) -> Card { Card { kind: .Artist, id: r.id.clone(), title: r.name.clone() } }
+
+pub fn State.position(s: State) -> u64 {
+    let .Some(track) = s.now.track else { return 0 }
+    if s.held is .Some(ratio) { return (ratio * track.ms.to_f32()).to_u64() }
+    let ms = if s.now.playing { s.now.ms + since(s.now_ns, s.heard_ns) / 1_000_000 } else { s.now.ms }
+    if ms > track.ms { track.ms } else { ms }
+}
+
+pub fn State.is_current(s: State, t: Track) -> bool { if s.now.track is .Some(now) { now.uri == t.uri } else { false } }
+
+pub fn State.likes(s: State, t: Track) -> bool { s.liked.lookup_str(t.uri) ?? false }
+pub fn State.saved(s: State, c: Card) -> bool {
+    if c.kind is .Playlist { return s.playlists.any { p => p.id == c.id } }
+    s.liked.lookup_str(c.uri()) ?? false
+}
+
+/// Whether the rows of the open list are podcast episodes, which are taller.
+pub fn State.lists_episodes(s: State) -> bool { if s.place is .Open(card) { card.kind is .Show | .Episodes } else { false } }
+pub fn State.row_height(s: State) -> f32 { if s.lists_episodes() { EPISODE } else { ROW } }
+
+/// The height of the scrolling track list, and what is above its first row.
+pub fn State.list_view(s: State) -> (f32, f32) {
+    if s.artist() is .Some(_) { (s.h - BAR - BANNER, SONGS_HEAD) } else { (s.h - BAR, HEAD) }
+}
+
+/// How far the track list can scroll.
+pub fn State.scroll_max(s: State) -> f32 {
+    let (view, head) = s.list_view()
+    let most = head + s.listed.len().to_f32() * s.row_height() + 40.0 - view
+    if most > 0.0 { most } else { 0.0 }
+}
+
+/// The rows on screen when the list is at `offset`, first and end.
+pub fn State.rows_at(s: State, offset: f32) -> (u64, u64) {
+    let (view, head) = s.list_view()
+    let row = s.row_height()
+    let above = (offset - head) / row
+    let first = if above > 0.0 { above.to_u64() } else { 0 }
+    let end = first + (view / row).to_u64() + 2
+    let n = s.listed.len()
+    (if first < n { first } else { n }, if end < n { end } else { n })
+}
+
+priv fn since(now: u64, then: u64) -> u64 { if now > then { now - then } else { 0 } }
+
+/// The songs of a list on screen, and what they play from.
+pub fn State.rows(s: State, of: Rows) -> (Vec<Track>, str) {
+    match of {
+        .Open => ([s.tracks[i].clone() for i in s.listed], if s.open_card() is .Some(c) { c.uri() } else { "" })
+        .Chart => (s.chart.tracks.clone(), "")
+        .Found => (s.found.tracks.clone(), "")
+        .Browse => (s.browse.tracks.clone(), "")
+        .InArtist => (s.artist_matches().tracks.clone(), if s.artist() is .Some(c) { c.uri() } else { "" })
+        .Similar => (s.similar.clone() ?? [], "")
+        .Played => (s.most_played(), "")
+        .Latest => (s.latest.clone(), "")
+        .Repeat => (s.month.clone(), "repeat")
+        .Episodes => (s.podcasts.episodes.clone(), "")
+        .Release => (s.expanded_tracks.clone(), "spotify:album:${s.expanded}")
+    }
+}
+
+/// The open artist's songs the user has played most.
+pub fn State.most_played(s: State) -> Vec<Track> {
+    let .Some(artist) = s.artist() else { return [] }
+    let out: Vec<Track> = []
+    for list in [s.years.view_of(), s.played_last.view_of()] {
+        for t in list {
+            let theirs = t.artists.any { a => a.id == artist.id }
+            if theirs && out.len() < 5 && !out.any({ o => o.uri == t.uri || o.title == t.title }) { out.push(t.clone()) }
+        }
+    }
+    out
+}
+
+/// What the search in the open artist found: at once among what is loaded, then all of theirs.
+pub fn State.artist_matches(s: State) -> Found {
+    let want = std.text.lower(s.find.trim())
+    let out = Found {}
+    if want.len() == 0 { return out }
+    out.tracks = [t.clone() for t in s.tracks if std.text.lower(t.title).contains(want)]
+    out.albums = [c.clone() for c in s.releases if std.text.lower(c.title).contains(want)]
+    for t in s.in_artist.tracks { if !out.tracks.any({ o => o.uri == t.uri }) { out.tracks.push(t.clone()) } }
+    for a in s.in_artist.albums { if !out.albums.any({ o => o.id == a.id }) { out.albums.push(a.clone()) } }
+    out
+}
+
+/// Works out which of the open list's tracks show, and in what order.
+priv fn State.relist(mut s: State) {
+    let want = if s.artist() is .None { std.text.lower(s.find.trim()) } else { "" }
+    let shown: Vec<u64> = []
+    for i in 0..s.tracks.len() {
+        let t = s.tracks[i]
+        let matches = want.len() == 0 || std.text.lower(t.title).contains(want) || std.text.lower(t.artist).contains(want) || std.text.lower(t.album).contains(want)
+        if matches && (!s.saved_only || s.likes(t)) { shown.push(i) }
+    }
+    if s.artist() is .Some(_) && s.tab == SONGS_TAB {
+        let titled: Vec<(str, u64)> = [(std.text.lower(s.tracks[i].title), i) for i in shown]
+        titled.sort_by { (a: (str, u64), b: (str, u64)) -> Ordering => a.0.cmp(b.0) }
+        shown = [i for (_, i) in titled]
+    }
+    if s.oldest { shown.reverse() }
+    s.listed = move shown
+    s.scroll = clamp(s.scroll, 0.0, s.scroll_max())
+}
+
+/// Everything in the library that matches its filter and search, in order.
+pub fn State.library(s: State) -> Vec<Card> {
+    let want = std.text.lower(s.library_query.trim())
+    let all: Vec<Card> = [Card { kind: .Liked, id: "", title: "Liked Songs", sub: "Saved songs" }]
+    for f in s.prefs.folders { all.push(s.folder_card(f)) }
+    for list in [s.playlists.view_of(), s.albums.view_of(), s.artists.view_of(), s.shows.view_of()] { for c in list { all.push(c.clone()) } }
+    // Pinned from elsewhere, so in none of those lists.
+    for c in s.prefs.pins { if !(c.kind is .Folder) && !all.any({ o => o.same(c) }) { all.push(c.clone()) } }
+    let ranked: Vec<(u64, str, Card)> = []
+    for i in 0..all.len() {
+        let c = all[i]
+        let kept = match s.prefs.group {
+            .All | .Kinds => true, .Playlists => c.kind is .Playlist | .Liked, .Albums => c.kind is .Album
+            .Artists => c.kind is .Artist, .Podcasts => c.kind is .Show, .Folders => c.kind is .Folder
+        }
+        let name = std.text.lower(c.title)
+        if !kept || !(want.len() == 0 || name.contains(want) || std.text.lower(c.sub).contains(want)) { continue }
+        let rank: u64 = 100_000 + i
+        for at in 0..s.prefs.pins.len() { if s.prefs.pins[at].same(c) { rank = at } }
+        if rank >= 100_000 {
+            match s.prefs.sort {
+                .Recent => { for at in 0..s.recent.len() { if s.recent[at].same(c) { rank = 1000 + at } } }
+                .Name => rank = 1000
+                .Count => rank = 90_000 - std.num.min<u64>(c.count, 80_000)
+            }
+        }
+        ranked.push((rank, if s.prefs.sort is .Recent { "" } else { name }, c.clone()))
+    }
+    ranked.sort_by { (a: (u64, str, Card), b: (u64, str, Card)) -> Ordering => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
+    [c.clone() for (_, _, c) in ranked]
+}
+
+pub fn State.folder_card(s: State, f: Folder) -> Card {
+    Card { kind: .Folder, id: f.id.clone(), title: f.name.clone(), sub: if f.lists.len() == 1 { "1 playlist" } else { "${f.lists.len()} playlists" }, count: f.lists.len() }
+}
+
+pub fn State.folder(s: State, id: str) -> Option<Folder> {
+    for f in s.prefs.folders { if f.id == id { return .Some(f.clone()) } }
+    .None
+}
+
+/// The playlists in the folder `id` that still exist.
+pub fn State.in_folder(s: State, id: str) -> Vec<Card> {
+    let .Some(f) = s.folder(id) else { return [] }
+    [p.clone() for p in s.playlists if f.lists.contains(p.id)]
+}
+
+/// The home page's shelves in order: pinned ones, then the rest.
+pub fn State.shelves(s: State) -> Vec<ShelfPref> {
+    let out = [p.clone() for p in s.prefs.shelves if p.pinned]
+    for p in s.prefs.shelves { if !p.pinned { out.push(p.clone()) } }
+    out
+}
+
+/// Whether playing happens on this computer: it is ready, and no other device is in use.
+pub fn State.here(s: State) -> bool { s.speaker.active || (s.speaker.phase is .Ready && (s.now.device.len() == 0 || s.now.device == HERE)) }
+
+/// The selected songs, in the order they are listed.
+pub fn State.chosen_tracks(s: State) -> Vec<Track> { [t.clone() for t in s.tracks if s.chosen.contains(t.uri)] }
+
+/// The open playlist when the user may change it.
+pub fn State.own_playlist(s: State) -> Option<Card> {
+    if s.place is .Open(card) { if card.kind is .Playlist && (s.me.len() == 0 || card.sub == s.me) { return .Some(card.clone()) } }
+    .None
+}
+
+// What messages do
+
+/// `control` is sent to what plays.
+priv fn State.control(mut s: State, move job: Job) {
+    if s.session is .Ready {
+        let ours = job is .Resume(_) | .Skip { .. } | .Seek(_) | .Volume(_) | .Shuffle(_) | .Repeat(_) | .Enqueue(_)
+        s.awaited = ""
+        if ours && s.here() { s.sound.push(move job) } else { s.jobs.push(move job) }
+        s.settle_ns = s.now_ns + 2 * SECOND
+        s.poll_ns = s.settle_ns
+    }
+}
+
+/// Asks whichever player plays what comes next.
+priv fn State.ask_queue(mut s: State) {
+    s.queue_ns = s.now_ns
+    if s.speaker.active { s.sound.push(.Queue) } else { s.jobs.push(.Queue) }
+}
+
+fn State.say(mut s: State, move text: str) {
+    if text.len() == 0 { return }
+    s.inviting = false
+    s.toast = move text
+    s.toast_ns = s.now_ns + 4 * SECOND
+}
+
+/// Asks which of these are in the library.
+priv fn State.ask_liked(mut s: State, move uris: Vec<str>) { if uris.len() > 0 && !s.guest() { s.jobs.push(.IsLiked(move uris)) } }
+
+/// What `msg` would do with an account, for those that need one.
+pub fn Msg.wants(m: Msg) -> Option<str> {
+    match m {
+        .Play { .. } | .PlayRow { .. } | .PlayCard(_) | .PlayOpen | .ShuffleOpen | .PlayQueued(_) | .TogglePlay | .Skip { .. } | .ToggleShuffle | .CycleRepeat | .PlayNext(_) | .Enqueue(_) | .EnqueueOpen => .Some("play music")
+        .Like(_) | .LikeCard(_) | .TogglePin(_) | .Choose(_) | .ChooseAll => .Some("save music")
+        .AddTo { .. } | .RemoveFrom { .. } => .Some("use playlists")
+        .Popup(menu) => match menu.of { .AddTo(_) | .Folders(_) | .Name(_) | .Pick(_) => .Some("use playlists"), _ => .None }
+        _ => .None
+    }
+}
+
+/// Asks for what `key` names, unless it was asked for before.
+priv fn State.ask(mut s: State, key: str, move job: Job) {
+    if s.guest() || s.asked.contains(key) { return }
+    s.asked.insert(key.clone(), true)
+    s.jobs.push(move job)
+}
+
+/// Shows `place` and loads what it needs. History is the caller's to keep.
+priv fn State.show(mut s: State, move place: Place) {
+    s.place = move place
+    s.visit += 1
+    s.scroll = 0.0
+    s.smooth = false
+    s.tab = 0
+    s.menu = .None
+    s.nudge_ns = 0
+    s.nudge = 0.0
+    s.pane = 0.0
+    s.typing = false
+    s.finding = false
+    s.find = ""
+    s.in_artist = Found {}
+    s.chosen = []
+    s.oldest = false
+    s.saved_only = false
+    s.expanded = ""
+    s.read_more = false
+    s.failed = false
+    if s.place is .Song { s.load_song() }
+    if s.place is .Browse(at) { s.load_browse(at) }
+    if s.guest() {
+        if s.place is .Home && s.chart.tracks.len() == 0 { s.jobs.push(.Chart) }
+        if s.needs_account() is .Some(_) { return }
+    }
+    if s.place is .Episode(track) { s.jobs.push(.Episode(track.clone())) }
+    let .Some(card) = s.open_card() else { return }
+    s.tracks = []
+    s.listed = []
+    s.releases = []
+    s.loading = true
+    if card.kind is .Repeat { s.tracks = s.month.clone() }
+    if card.kind is .Repeat | .Folder {
+        s.loading = false
+        s.relist()
+        return
+    }
+    s.jobs.push(.Open(card.clone()))
+    if card.kind is .Artist | .Album | .Show && card.id.len() > 0 { s.ask_liked([card.uri()]) }
+    if card.kind is .Artist && card.id.len() > 0 { s.load_artist(card) }
+}
+
+priv fn State.load_artist(mut s: State, card: Card) {
+    s.jobs.push(.Releases(card.clone()))
+    s.jobs.push(.About(card.clone()))
+}
+
+/// Loads the browse category `at`, unless it is the one loaded last.
+priv fn State.load_browse(mut s: State, at: u64) {
+    if at < BROWSE.len { s.tab = first_tab(BROWSE[at]) }
+    if s.browsed is .Some(had) { if had == at { return } }
+    s.browse = Found {}
+    s.browsed = .None
+    s.more = [false; 5]
+    s.jobs.push(.Browse(at))
+}
+
+/// Loads what the song's page shows beside its lyrics.
+priv fn State.load_song(mut s: State) {
+    let .Some(track) = s.now.track.clone() else { return }
+    if s.facts_for == track.uri { return }
+    s.facts_for = track.uri.clone()
+    s.facts = .None
+    s.similar = .None
+    s.similar_for = ""
+    if track.is_episode() {
+        s.facts = .Some(Facts {})
+        s.similar = .Some([])
+        return
+    }
+    s.jobs.push(.Facts(track.clone()))
+    s.jobs.push(.Similar { track: track.clone(), genre: "" })
+}
+
+/// The page on screen, as it is.
+priv fn State.stop(s: State) -> Stop { Stop { place: s.place.clone(), tab: s.tab, scroll: s.scroll, find: s.find.clone(), tracks: s.tracks.clone(), releases: s.releases.clone() } }
+
+/// Shows a page as it was left. What it holds is still loaded again, in case it has changed.
+fn State.return_to(mut s: State, stop: Stop) {
+    s.show(stop.place.clone())
+    s.tab = stop.tab
+    if stop.tracks.len() == 0 { return }
+    s.tracks = stop.tracks.clone()
+    s.releases = stop.releases.clone()
+    s.find = stop.find.clone()
+    s.finding = stop.find.len() > 0
+    s.loading = false
+    s.scroll = stop.scroll
+    s.relist()
+}
+
+priv fn State.go(mut s: State, move place: Place) {
+    s.menu = .None
+    let here = match s.place { .Open(card) => if place is .Open(next) { card.same(next) && card.id.len() + next.id.len() > 0 || card == next } else { false }, _ => s.place == place }
+    if here { return }
+    s.back.push(s.stop())
+    if s.back.len() > STOPS { s.back.drop_front(1) }
+    s.forward = []
+    s.show(move place)
+}
+
+/// Starts `t` on this side at once, before Spotify confirms it.
+priv fn State.begin(mut s: State, move t: Track) {
+    s.now.track = .Some(move t)
+    s.now.playing = true
+    s.now.ms = 0
+    s.heard_ns = s.now_ns
+    s.track_changed()
+}
+
+fn State.track_changed(mut s: State) {
+    let .Some(track) = s.now.track.clone() else { return }
+    if s.lyrics_for == track.uri { return }
+    s.nudge_ns = 0
+    s.lyrics_for = track.uri.clone()
+    s.lyrics = if track.is_episode() { .Missing } else { s.lyrics_kept.lookup_str(track.uri) ?? .Loading }
+    if s.lyrics is .Loading { s.jobs.push(.Lyrics(track.clone())) }
+    if s.place is .Song { s.load_song() }
+    s.ask_liked([track.uri.clone()])
+}
+
+priv fn State.seek(mut s: State, ms: u64) {
+    s.now.ms = ms
+    s.heard_ns = s.now_ns
+    s.nudge_ns = 0
+    s.control(.Seek(ms))
+}
+
+priv fn State.skip(mut s: State, forward: bool) {
+    if forward && s.own_queue && s.queue.len() > 0 { s.play_queued(0) } else { s.control(.Skip { forward }) }
+}
+
+/// Plays the queue from `i` on. Spotify gets the rest of it too, so from then on it knows the
+/// queue as the user left it.
+priv fn State.play_queued(mut s: State, i: u64) {
+    if i >= s.queue.len() { return }
+    let track = s.queue[i].clone()
+    s.queue.drop_front(i + 1)
+    s.drag = .None
+    s.added = if s.added > i + 1 { s.added - i - 1 } else { 0 }
+    s.own_queue = false
+    s.start(track, [t.uri.clone() for t in s.queue], "")
+    s.begin(move track)
+}
+
+/// Asks for `track` to play, from `context` when Spotify can play that by name.
+priv fn State.start(mut s: State, track: Track, move rest: Vec<str>, context: str) {
+    s.control(.Play { context: context.clone(), uri: track.uri.clone(), rest: move rest, here: s.here() })
+    if s.session is .Ready && s.here() { s.sound.push(.Activate) }
+    s.awaited = track.uri.clone()
+}
+
+priv fn State.play(mut s: State, list: Vec<Track>, at: u64, move context: str) {
+    if at >= list.len() { return }
+    let track = list[at].clone()
+    s.menu = .None
+    if s.is_current(track) {
+        s.toggle_play()
+        return
+    }
+    let rest: Vec<str> = []
+    // Spotify can't play an artist from a chosen song, nor the user's own lists by name.
+    let named = context.starts_with("spotify:") && !context.starts_with("spotify:artist:")
+    if !named { for i in at + 1..std.num.min<u64>(at + 50, list.len()) { rest.push(list[i].uri.clone()) } }
+    s.start(track, move rest, if named { context } else { "" })
+    s.own_queue = false
+    s.added = 0
+    s.context = move context
+    s.begin(move track)
+}
+
+priv fn State.toggle_play(mut s: State) {
+    if s.now.track is .None { return }
+    s.now.ms = s.position()
+    s.heard_ns = s.now_ns
+    s.now.playing = !s.now.playing
+    s.control(.Resume(s.now.playing))
+}
+
+priv fn State.set_volume(mut s: State, percent: u64) {
+    if s.now.volume > 0 { s.loud = s.now.volume }
+    s.now.volume = std.num.min<u64>(percent, 100)
+    s.control(.Volume(s.now.volume))
+}
+
+priv fn State.enqueue(mut s: State, tracks: Vec<Track>) {
+    s.menu = .None
+    for t in tracks {
+        if s.own_queue {
+            let _ = s.queue.insert(std.num.min<u64>(s.added, s.queue.len()), t.clone()) ?? ()
+            s.added += 1
+        } else { s.control(.Enqueue(t.uri.clone())) }
+    }
+    if !s.own_queue && s.show_queue { s.ask_queue() }
+    s.say(if tracks.len() == 1 { "Added “${tracks[0].title}” to queue" } else { "Added ${tracks.len()} songs to queue" })
+}
+
+priv fn State.set_liked(mut s: State, uris: Vec<str>, on: bool) {
+    for uri in uris { s.liked.insert(uri.clone(), on) }
+    s.jobs.push(.Like { uris: uris.clone(), on })
+}
+
+/// `cards` with `card` first or, when not `on`, without it.
+priv fn with_card(cards: [Card], card: Card, on: bool) -> Vec<Card> {
+    let kept = [c.clone() for c in cards if !c.same(card)]
+    if on { let _ = kept.insert(0, card.clone()) ?? () }
+    kept
+}
+
+/// Saves `card` to the library, or takes it out again.
+priv fn State.like_card(mut s: State, card: Card) {
+    s.menu = .None
+    let on = !s.saved(card)
+    s.set_liked([card.uri()], on)
+    let kind = card.kind
+    match kind {
+        .Album => s.albums = with_card(s.albums, card, on)
+        .Show => s.shows = with_card(s.shows, card, on)
+        .Artist => s.artists = with_card(s.artists, card, on)
+        .Playlist => {
+            s.playlists = with_card(s.playlists, card, on)
+            if !on { s.prefs.folders = [f.without(card.id) for f in s.prefs.folders] }
+        }
+        _ => {}
+    }
+    s.say(match kind {
+        .Artist | .Show => if on { "Following ${card.title}" } else { "Unfollowed ${card.title}" }
+        _ => if on { "Saved ${card.title} to your library" } else { "Removed ${card.title} from your library" }
+    })
+}
+
+priv fn State.search(mut s: State, move text: str) {
+    s.query = move text
+    s.go(.Search)
+    let query = s.query.trim().clone()
+    s.more = [false; 5]
+    if query.len() == 0 {
+        s.found = Found {}
+        s.searched = ""
+        s.query_ns = 0
+    } else { s.query_ns = s.now_ns + SECOND / 3 }
+}
+
+/// Closes or clears the topmost thing that can be.
+priv fn State.escape(mut s: State) {
+    if s.menu is .Some(_) { s.menu = .None }
+    else if s.chosen.len() > 0 { s.chosen = [] }
+    else if s.finding { s.set_finding(false) }
+    else if s.place is .Library && s.library_query.len() > 0 { s.library_query = "" }
+    else if s.place is .Shelf(.Show) && s.podcast_query.len() > 0 { s.podcast_query = "" }
+    else if s.place is .Search && s.query.len() > 0 { s.search("") }
+    else if s.place is .Settings | .Song | .Browse(_) { s.go_back() }
+    else if s.show_queue { s.show_queue = false }
+}
+
+priv fn State.set_finding(mut s: State, open: bool) {
+    s.finding = open
+    if open && s.artist() is .None {
+        // The field is at the top of the list.
+        s.scroll = 0.0
+        s.smooth = false
+    }
+    s.find = ""
+    s.find_ns = 0
+    s.in_artist = Found {}
+    if !open { s.typing = false }
+    s.relist()
+}
+
+priv fn State.go_back(mut s: State) {
+    if s.back.try_pop() is .Some(stop) {
+        s.forward.push(s.stop())
+        s.return_to(stop)
+    } else if !(s.place is .Home) { s.show(.Home) }
+}
+
+/// Uses the name typed in the open popup.
+priv fn State.use_name(mut s: State) {
+    let .Some(menu) = s.menu.clone() else { return }
+    let name = s.name.trim().clone()
+    if name.len() == 0 { return }
+    s.menu = .None
+    s.typing = false
+    let .Name(what) = menu.of else { return }
+    match what {
+        .Playlist(uris) => {
+            s.jobs.push(.NewPlaylist { name, uris: uris.clone() })
+        }
+        .Folder(card) => {
+            let lists: Vec<str> = if card is .Some(c) { [c.id.clone()] } else { [] }
+            s.say("Made “${name}”")
+            s.prefs.folders.push(Folder { id: "${s.now_ns}", name, lists: move lists })
+        }
+        .Rename(id) => {
+            for f in mut s.prefs.folders { if f.id == id { f.name = name.clone() } }
+            for c in mut s.prefs.pins { if c.kind is .Folder && c.id == id { c.title = name.clone() } }
+            if s.place is .Open(card) { if card.kind is .Folder && card.id == id { s.place = .Open(Card { title: name.clone(), ..card.clone() }) } }
+        }
+    }
+}
+
+/// The sidebar's playlists, those played last first.
+pub fn State.side_playlists(s: State) -> Vec<Card> {
+    let out: Vec<Card> = []
+    for r in s.recent { if out.len() < SIDE_LISTS { for p in s.playlists { if p.same(r) { out.push(p.clone()) } } } }
+    for p in s.playlists { if out.len() < SIDE_LISTS && !out.any({ o => o.id == p.id }) { out.push(p.clone()) } }
+    out
+}
+
+/// How tall each part of the sidebar is, with the rows under it when it is open.
+fn State.section_height(s: State, section: Section) -> f32 {
+    let rows = match section {
+        .Pins => if s.prefs.pins_open { std.num.max<u64>(s.prefs.pins.len(), 1) } else { 0 }
+        .Playlists => if s.prefs.playlists_open { std.num.max<u64>(s.side_playlists().len(), 1) + (if s.playlists.len() > SIDE_LISTS { 1 } else { 0 }) } else { 0 }
+        _ => 0
+    }
+    38.0 + (if rows > 0 { rows.to_f32() * 31.0 + 7.0 } else { 0.0 })
+}
+
+/// Where in its list a row dragged by `dy` would land. A playlist lands on the pins, as 1, or not.
+priv fn State.landing(s: State, of: Dragged, from: u64, dy: f32) -> u64 {
+    if of is .Playlist {
+        let y: f32 = dy + from.to_f32() * 31.0 + 38.0 + 17.0
+        let (pins, lists, top): (f32, f32, f32) = (0.0, 0.0, 0.0)
+        for section in s.prefs.sections {
+            if section is .Pins { pins = top }
+            if section is .Playlists { lists = top }
+            top += s.section_height(section)
+        }
+        let at = lists + y
+        return if at >= pins && at < pins + s.section_height(.Pins) { 1 } else { 0 }
+    }
+    let heights: Vec<f32> = match of { .Queue => [54.0 for _q in s.queue], .Section => [s.section_height(section) for section in s.prefs.sections], _ => [38.0 for _h in s.prefs.shelves] }
+    let at = from
+    let left = dy
+    while left > 0.0 && at + 1 < heights.len() && left > heights[at + 1] / 2.0 {
+        at += 1
+        left = left - heights[at]
+    }
+    while left < 0.0 && at > 0 && 0.0 - left > heights[at - 1] / 2.0 {
+        at = at - 1
+        left = left + heights[at]
+    }
+    at
+}
+
+/// How far the lyrics are from where the song has them.
+pub fn State.nudged(s: State) -> f32 { if s.now_ns < s.nudge_ns || s.prefs.unsynced { s.nudge } else { 0.0 } }
+
+/// Folds the song's cover away on the way down, and brings it back past the top. `at` is how far
+/// the pane under it is scrolled. True when the wheel did that and so didn't scroll.
+priv fn State.fold_song(mut s: State, dy: f32, at: f32) -> bool {
+    if !s.docked && dy > 0.0 {
+        s.docked = true
+        return true
+    }
+    if s.docked && dy < 0.0 && at <= 0.5 {
+        s.docked = false
+        return true
+    }
+    false
+}
+
+/// Adds the popup's songs to the playlists marked in it, and to the new one being named.
+priv fn State.add_to_picked(mut s: State) {
+    let .Some(menu) = s.menu.clone() else { return }
+    let .AddTo(tracks) = menu.of else { return }
+    let name = if s.making { s.made.trim().clone() } else { "" }
+    if s.picked.len() == 0 && name.len() == 0 { return }
+    s.menu = .None
+    s.typing = false
+    s.chosen = []
+    let uris: Vec<str> = [t.uri.clone() for t in tracks]
+    for p in s.playlists.clone() { if s.picked.contains(p.id) { s.jobs.push(.AddTo { playlist: p.clone(), uris: uris.clone() }) } }
+    if name.len() > 0 {
+        s.made_in = s.picked_folder.clone()
+        s.jobs.push(.NewPlaylist { name, uris: move uris })
+    }
+}
+
+/// Puts the dragged row where it was let go of, and returns where in its list it is then.
+priv fn State.drop(mut s: State, d: Drag) -> u64 {
+    match d.of {
+        .Queue => {
+            if d.from == d.to { return d.to }
+            shift(mut s.queue, d.from, d.to)
+            s.own_queue = true
+        }
+        .Section => shift(mut s.prefs.sections, d.from, d.to)
+        .Shelf => {
+            // They are dragged as they show: pinned ones first.
+            let shown = s.shelves()
+            shift(mut shown, d.from, d.to)
+            // Dropped among the pinned ones, it is one of them.
+            if d.to < shown.len() && d.from != d.to {
+                let near = if d.to > 0 { shown[d.to - 1].pinned } else { true }
+                shown[d.to].pinned = near && shown[d.to].pinned || d.to + 1 < shown.len() && shown[d.to + 1].pinned
+            }
+            let moved = if d.to < shown.len() { shown[d.to].shelf } else { return d.to }
+            s.prefs.shelves = move shown
+            // Pinned ones show first, so it may land elsewhere.
+            let now = s.shelves()
+            for i in 0..now.len() { if now[i].shelf == moved { return i } }
+        }
+        .Playlist => {
+            let lists = s.side_playlists()
+            if d.to == 1 && d.from < lists.len() && !s.prefs.is_pinned(lists[d.from]) { s.prefs.toggle_pin(lists[d.from]) }
+        }
+    }
+    d.to
+}
+
+priv fn cards_art(mut urls: Vec<str>, cards: [Card]) { for c in cards { urls.push(c.cover.clone()) } }
+priv fn songs_art(mut urls: Vec<str>, tracks: [Track]) { for t in tracks { urls.push(t.cover.clone()) } }
+
+/// The name of the site `web_link` leads to.
+pub fn site(uri: str) -> str { if uri.starts_with("deezer:") { "Deezer" } else { "Spotify" } }
+
+/// Asks for each cover that is, or is about to be, on screen.
+priv fn State.ask_covers(mut s: State) {
+    let urls: Vec<str> = [s.photo.clone()]
+    if s.now.track is .Some(t) { urls.push(t.cover.clone()) }
+    if s.artist() is .Some(a) {
+        urls.push(wide(a.cover))
+        cards_art(mut urls, s.releases)
+        songs_art(mut urls, s.most_played())
+        let found = s.artist_matches()
+        songs_art(mut urls, found.tracks)
+        cards_art(mut urls, found.albums)
+    }
+    if s.open_card() is .Some(card) {
+        urls.push(wide(s.list_cover(card)))
+        let (first, end) = s.rows_at(s.scroll)
+        for i in first..end { urls.push(s.tracks[s.listed[i]].cover.clone()) }
+        for i in 0..std.num.min<u64>(10, s.tracks.len()) { urls.push(s.tracks[i].cover.clone()) }
+        if card.kind is .Folder { cards_art(mut urls, s.in_folder(card.id)) }
+    }
+    for id in s.people_shown() { if s.people.lookup_str(id) is .Some(p) { urls.push(p.cover.clone()) } }
+    if s.place is .Song {
+        if s.now.track is .Some(t) { urls.push(wide(t.cover)) }
+        if s.similar is .Some(tracks) { songs_art(mut urls, tracks) }
+    }
+    if s.place is .Episode(t) { urls.push(wide(t.cover)) }
+    if s.place is .Home { s.home_art(mut urls) }
+    if s.place is .Library { cards_art(mut urls, s.library()) }
+    if s.place is .Shelf(kind) {
+        match kind {
+            .Album => cards_art(mut urls, s.albums), .Artist => cards_art(mut urls, s.artists), .Folder => {}
+            .Show => {
+                for cards in [s.shows.view_of(), s.podcasts.shows.view_of()] { cards_art(mut urls, cards) }
+                for tracks in [s.latest.view_of(), s.podcasts.episodes.view_of()] { songs_art(mut urls, tracks) }
+            }
+            _ => cards_art(mut urls, s.playlists)
+        }
+    }
+    if s.place is .Search | .Browse(_) {
+        let found = if s.place is .Search { s.found } else { s.browse }
+        songs_art(mut urls, found.tracks)
+        for cards in [found.artists.view_of(), found.albums.view_of(), found.playlists.view_of()] { cards_art(mut urls, cards) }
+        if s.place is .Search && s.query.trim().len() == 0 {
+            for t in s.tiles { if t.cover.len() > 0 { urls.push("${SLEEVED}${t.cover}") } }
+            for c in BROWSE { urls.push(s.tile_art(c)) }
+        }
+    }
+    if s.show_queue { songs_art(mut urls, s.queue) }
+    s.wanted = []
+    let seen: Set<str> = Set.new()
+    for url in urls { if url.len() > 0 && s.wanted.len() < COVERS && seen.insert(url.clone()) { s.wanted.push(url.clone()) } }
+    for url in s.wanted {
+        if !s.asked.contains(url) {
+            s.asked.insert(url.clone(), true)
+            s.jobs.push(.Cover(url.clone()))
+        }
+    }
+}
+
+/// What the home page shows of its covers, with those one press of a shelf's arrow away.
+priv fn State.home_art(s: State, mut urls: Vec<str>) {
+    if s.guest() {
+        songs_art(mut urls, s.chart.tracks[0..up_to(s.chart.tracks.len(), s.chart_rows())])
+        for (title, cards) in [("Popular Playlists", s.chart.playlists.view_of()), ("Popular Artists", s.chart.artists.view_of())] { s.shelf_art(mut urls, title, cards) }
+        return
+    }
+    if s.tab == 1 {
+        cards_art(mut urls, s.recent[0..up_to(s.recent.len(), QUICK)])
+        for cards in [s.playlists.view_of(), s.albums.view_of()] { cards_art(mut urls, cards[0..up_to(cards.len, 2 * s.home_columns())]) }
+        return
+    }
+    if s.tab == PODCASTS_TAB {
+        songs_art(mut urls, s.latest[0..up_to(s.latest.len(), 2 * s.home_columns())])
+        cards_art(mut urls, s.shows)
+        return
+    }
+    s.shelf_art(mut urls, "Pinned", s.prefs.pins)
+    for pref in s.prefs.shelves {
+        if pref.hidden { continue }
+        let title = pref.shelf.title()
+        match pref.shelf {
+            .Recent => s.shelf_art(mut urls, title, s.recent), .New => s.shelf_art(mut urls, title, s.fresh), .Artists => s.shelf_art(mut urls, title, s.artists)
+            .Playlists => s.shelf_art(mut urls, title, s.playlists), .Albums => s.shelf_art(mut urls, title, s.albums)
+            .Repeat => {
+                let (first, end) = s.near_on_shelf(title, s.month.len())
+                songs_art(mut urls, s.month[first..end])
+            }
+            .Latest => {
+                let (first, end) = s.near_on_shelf(title, s.latest.len())
+                songs_art(mut urls, s.latest[first..end])
+            }
+        }
+    }
+}
+
+priv fn State.shelf_art(s: State, mut urls: Vec<str>, title: str, cards: [Card]) {
+    let (first, end) = s.near_on_shelf(title, cards.len)
+    cards_art(mut urls, cards[first..end])
+}
+
+/// Which of the `n` cards on the shelf `title` show, or do once its arrow is pressed.
+priv fn State.near_on_shelf(s: State, title: str, n: u64) -> (u64, u64) {
+    let view = s.shelf_view(title, n)
+    (view.first, up_to(n, view.first + 2 * view.fits + 1))
+}
+
+/// Lets go of covers the page doesn't need, beyond `SPARE_COVERS` in all. Returns them.
+pub fn State.forget_covers(mut s: State) -> Vec<Cover> {
+    if s.covers.len() <= SPARE_COVERS { return [] }
+    let needed: Set<str> = Set.new()
+    for url in s.wanted { let _ = needed.insert(url.clone()) }
+    let out: Vec<Cover> = []
+    for url in s.covers.keys() {
+        if s.covers.len() <= SPARE_COVERS { break }
+        if needed.contains(url) { continue }
+        if s.covers.lookup_str(url) is .Some(cover) { out.push(cover) }
+        s.covers.remove(url)
+        s.asked.remove(url)
+    }
+    out
+}
+
+/// The artists whose pictures show beside songs.
+priv fn State.people_shown(s: State) -> Vec<str> {
+    let ids: Vec<str> = []
+    if s.place is .Song { if s.now.track is .Some(t) { for a in t.artists { ids.push(a.id.clone()) } } }
+    if s.place is .Open(card) { if !(card.kind is .Artist) { for a in s.side_artists() { ids.push(a.id.clone()) } } }
+    ids
+}
+
+/// Asks for those not known yet.
+priv fn State.ask_people(mut s: State) {
+    let wanted = [id.clone() for id in s.people_shown() if id.len() > 0 && !s.asked.contains("person:${id}")]
+    if wanted.len() == 0 { return }
+    for id in wanted { s.asked.insert("person:${id}", true) }
+    s.jobs.push(.People(move wanted))
+}
+
+/// The first five artists of the open list.
+pub fn State.side_artists(s: State) -> Vec<Ref> {
+    let out: Vec<Ref> = []
+    for t in s.tracks {
+        for a in t.artists {
+            if out.len() >= 5 { return out }
+            if a.name.len() > 0 && !out.any({ o => o.name == a.name }) { out.push(a.clone()) }
+        }
+    }
+    out
+}
+
+pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if s.guest() && msg.wants() is .Some(what) {
+        if !(s.session is .Starting) {
+            s.menu = .None
+            s.say("Connect Spotify to ${what}")
+            s.inviting = true
+        }
+        return
+    }
+    match move msg {
+        .SignIn => {
+            s.toast_ns = 0
+            s.session = .Waiting
+            s.jobs.push(.SignIn)
+        }
+        .SignOut => {
+            s.kept = .None
+            s.jobs.push(.SignOut)
+        }
+        .Ended => {
+            if s.session is .Ready {
+                s.kept = .None
+                s.session = .SignedOut
+                s.clear()
+                s.reset()
+                s.say("Your Spotify session ended. Connect again to keep listening")
+            }
+        }
+        .Session(session) => {
+            let was = s.session
+            s.session = session
+            if session is .Ready {
+                s.clear()
+                s.reset()
+                if std.Option.take(mut s.kept) is .Some(kept) { s.restore(kept) }
+                for job in [Job.Me, Job.Sync, Job.Shelf(.Playlist), Job.Recent, Job.Top, Job.Shelf(.Album), Job.Shelf(.Artist), Job.Shelf(.Show)] { s.jobs.push(job.clone()) }
+            } else if session is .SignedOut && !(was is .Waiting) {
+                s.clear()
+                s.reset()
+            }
+        }
+        .Resized { w, h } => {
+            s.w = w
+            s.h = h
+            s.menu = .None
+            s.scroll = clamp(s.scroll, 0.0, s.scroll_max())
+        }
+        .Clock(ns) => if !s.tick(ns) { return }
+        .Close => {
+            if s.tray { s.hidden = true } else { cmds.quit() }
+        }
+        .Raise => {
+            s.hidden = false
+            s.raised = true
+            s.poll_ns = 0
+        }
+        .ToggleWindow => {
+            s.hidden = !s.hidden
+            s.poll_ns = 0
+        }
+        .Tray(there) => {
+            s.tray = there
+            // Without a tray a hidden window could never be found again.
+            if !there { s.hidden = false }
+        }
+        .Quit => cmds.quit()
+        .Failed(text) => {
+            s.loading = false
+            s.loading_more = false
+            s.failed = true
+            s.say(move text)
+        }
+        .Missed(text) => {
+            // Told once, as Spotify is asked again and again.
+            if !s.offline { s.say(move text) }
+            s.offline = true
+            s.settle_ns = 0
+            s.poll_ns = s.now_ns + 3 * SECOND
+        }
+        .Said(text) => s.say(move text)
+        .GotMe { name, photo } => {
+            s.me = move name
+            s.photo = move photo
+        }
+        .GotShelf { kind, cards } => {
+            for c in cards { if !(kind is .Playlist) && !(kind is .Artist) { s.liked.insert(c.uri(), true) } }
+            match kind {
+                .Album => s.albums = move cards
+                .Artist => {
+                    s.artists = move cards
+                    let first: Vec<Card> = [c.clone() for c in s.artists]
+                    first.truncate(4)
+                    if first.len() > 0 { s.jobs.push(.NewReleases(move first)) }
+                }
+                .Show => {
+                    s.shows = move cards
+                    let first: Vec<Card> = [c.clone() for c in s.shows]
+                    first.truncate(6)
+                    if first.len() > 0 { s.jobs.push(.Latest(move first)) }
+                }
+                _ => s.playlists = move cards
+            }
+        }
+        .GotRecent { cards, tracks } => {
+            s.recent = move cards
+            s.played_last = move tracks
+        }
+        .GotTop { month, years } => {
+            s.month = move month
+            s.years = move years
+        }
+        .GotNew(cards) => s.fresh = move cards
+        .GotChart(found) => {
+            s.chart = move found
+            s.failed = false
+        }
+        .GotLatest(tracks) => s.latest = move tracks
+        .GotTracks { of, full, tracks } => {
+            if of.kind is .Album && of.id == s.expanded { s.expanded_tracks = tracks.clone() }
+            if s.open_card() is .Some(card) && card.same(of) {
+                if card.kind is .Artist && card.id.len() == 0 && full.id.len() > 0 {
+                    s.load_artist(full)
+                    s.ask_liked([full.uri()])
+                }
+                if s.place is .Open(_) { s.place = .Open(full.clone()) }
+                let uris: Vec<str> = [t.uri.clone() for t in tracks]
+                s.tracks = move tracks
+                s.loading = false
+                if card.kind is .Liked | .Episodes { for uri in uris { s.liked.insert(uri.clone(), true) } }
+                else { s.ask_liked(move uris) }
+                s.relist()
+            }
+        }
+        .GotReleases { of, cards } => { if s.open_card() is .Some(card) && card.same(of) { s.releases = move cards } }
+        .GotPeople(cards) => { for c in cards { s.people.insert(c.id.clone(), c.clone()) } }
+        .GotEpisode(track) => { if s.place is .Episode(t) { if t.uri == track.uri { s.place = .Episode(move track) } } }
+        .GotSimilar { uri, tracks } => {
+            if uri == s.facts_for {
+                s.ask_liked([t.uri.clone() for t in tracks])
+                s.similar = .Some(move tracks)
+                s.similar_for = move uri
+            }
+        }
+        .GotPlayback(now) => {
+            // An answer sent before the last click would undo it for a moment.
+            s.offline = false
+            if s.now_ns >= s.settle_ns && !s.speaker.active {
+                // With no device in use Spotify forgets the song, but it can still be started again.
+                if now.track is .None && s.now.track is .Some(_) {
+                    s.now.ms = s.position()
+                    s.now.playing = false
+                    s.now.device = ""
+                } else { s.now = move now }
+                s.heard_ns = s.now_ns
+                s.track_changed()
+                let left = if s.now.track is .Some(t) { (t.ms - s.position()) * 1_000_000 } else { 0 }
+                // Often enough to notice what other devices do, and soon after the song ends.
+                s.poll_ns = s.now_ns + (if !s.now.playing { 10 * SECOND } else { std.num.min<u64>(3 * SECOND, left + SECOND / 2) })
+            }
+        }
+        .GotQueue(tracks) => {
+            if s.own_queue { return }
+            // This computer's player tells of ten songs when one ends, though it knows more.
+            if s.speaker.active && tracks.len() == TOLD && s.queue.len() > TOLD && s.now_ns >= s.queue_ns + 3 * SECOND {
+                for i in 0..s.queue.len() {
+                    if s.queue[i].uri == tracks[TOLD - 1].uri {
+                        for t in s.queue[i + 1..s.queue.len()] { tracks.push(t.clone()) }
+                        break
+                    }
+                }
+                if s.show_queue { s.ask_queue() }
+            }
+            // The drag goes on from where the row is now, with the pointer's next move.
+            if [t.uri.clone() for t in s.queue] != [t.uri.clone() for t in tracks] { s.drag = .None }
+            s.queue = move tracks
+        }
+        .GotSpeaker(speaker) => {
+            if speaker.phase is .Downloading | .Starting | .Off { s.new_key = false }
+            s.speaker = move speaker
+        }
+        .GotBuild(build) => s.build = move build
+        .GotLocal(now) => {
+            if s.session is .Ready {
+                let uri = if now.track is .Some(t) { t.uri.clone() } else { "" }
+                // Until the song just picked starts, the player still tells of the one before.
+                if s.awaited.len() == 0 || uri == s.awaited || s.now_ns >= s.settle_ns {
+                    s.awaited = ""
+                    // The player names a song's artists but may leave out their ids.
+                    if s.now.track is .Some(old) { if now.track is .Some(t) { if t.uri == old.uri && t.artists.len() <= old.artists.len() { now.track = .Some(old.clone()) } } }
+                    s.now = move now
+                    s.heard_ns = s.now_ns
+                    s.track_changed()
+                }
+            }
+        }
+        .NotHere(uri) => s.sound.push(.PlayHere(move uri))
+        .GotFound { query, found } => {
+            if query == s.query.trim() {
+                s.searched = move query
+                s.found = move found
+                s.more = s.found.more
+                s.pages = [1; 5]
+                s.ask_liked([t.uri.clone() for t in s.found.tracks])
+            }
+        }
+        .GotMore { query, tab, found } => {
+            s.loading_more = false
+            if query != s.query.trim() || tab > 4 { return }
+            s.more[tab] = found.more[tab]
+            s.pages[tab] += 1
+            let uris: Vec<str> = [t.uri.clone() for t in found.tracks]
+            for t in found.tracks { if !s.found.tracks.any({ o => o.uri == t.uri }) { s.found.tracks.push(t.clone()) } }
+            for c in found.artists { if !s.found.artists.any({ o => o.id == c.id }) { s.found.artists.push(c.clone()) } }
+            for c in found.albums { if !s.found.albums.any({ o => o.id == c.id }) { s.found.albums.push(c.clone()) } }
+            for c in found.playlists { if !s.found.playlists.any({ o => o.id == c.id }) { s.found.playlists.push(c.clone()) } }
+            s.ask_liked(move uris)
+        }
+        .GotInArtist { query, found } => { if query == s.find.trim() { s.in_artist = move found } }
+        .GotPodcasts { query, found } => {
+            if query == s.podcast_query.trim() {
+                s.podcasts = move found
+                s.podcasts_for = move query
+                s.ask_liked([t.uri.clone() for t in s.podcasts.episodes])
+            }
+        }
+        .GotBrowse { at, found } => {
+            if s.tile_due(at) { s.keep_tile(at, found.covers()) }
+            if s.place is .Browse(open) && open == at {
+                s.ask_liked([t.uri.clone() for t in found.tracks])
+                s.browse = move found
+                s.browsed = .Some(at)
+            }
+        }
+        .GotTile { at, covers } => {
+            s.keep_tile(at, covers)
+            s.tile_ns = .Some(s.now_ns + TILE_PAUSE)
+        }
+        .NoTile => s.tile_ns = .Some(s.now_ns + TILE_RETRY)
+        .GotDevices(devices) => s.devices = move devices
+        .GotLiked { uris, liked } => {
+            for i in 0..std.num.min<u64>(uris.len(), liked.len()) { s.liked.insert(uris[i].clone(), liked[i]) }
+            if s.saved_only { s.relist() }
+        }
+        .GotPlaylist { playlist, added } => {
+            s.say(if added == 0 { "Made “${playlist.title}”" } else if added == 1 { "Added to “${playlist.title}”" } else { "Added ${added} songs to “${playlist.title}”" })
+            if !s.playlists.any({ p => p.id == playlist.id }) {
+                for f in mut s.prefs.folders { if f.id == s.made_in { f.lists.push(playlist.id.clone()) } }
+                s.made_in = ""
+                let _ = s.playlists.insert(0, playlist.clone()) ?? ()
+            }
+            for p in mut s.playlists { if p.id == playlist.id { p.count += added } }
+        }
+        .Undone(text) => {
+            s.say(move text)
+            for kind in [Kind.Playlist, .Album, .Show] { s.jobs.push(.Shelf(kind)) }
+            let uris: Vec<str> = [t.uri.clone() for t in s.tracks]
+            if s.now.track is .Some(t) { uris.push(t.uri.clone()) }
+            if s.open_card() is .Some(card) {
+                uris.push(card.uri())
+                if card.kind is .Playlist | .Liked | .Episodes { s.jobs.push(.Open(card.clone())) }
+            }
+            s.ask_liked([uri.clone() for uri in uris if uri.starts_with("spotify:")])
+        }
+        .GotLyrics { uri, lyrics } => {
+            if s.lyrics_kept.len() >= LYRICS { s.lyrics_kept = Map.new() }
+            if !(lyrics is .Unreachable) { s.lyrics_kept.insert(uri.clone(), lyrics.clone()) }
+            if uri == s.lyrics_for { s.lyrics = move lyrics }
+        }
+        .GotFacts { uri, facts } => {
+            if uri == s.facts_for {
+                // With a genre to go by, more songs are like this one.
+                if facts.genres.len() > 0 { if s.now.track is .Some(t) { s.jobs.push(.Similar { track: t.clone(), genre: facts.genres[0].clone() }) } }
+                s.facts = .Some(move facts)
+            }
+        }
+        .GotAbout { id, about } => {
+            s.about = move about
+            s.about_for = move id
+        }
+        .GotCover { url, cover } => s.covers.insert(move url, cover)
+
+        .Go(place) => s.go(move place)
+        .Back => { if s.back.len() > 0 { s.go_back() } }
+        .Forward => {
+            if s.forward.try_pop() is .Some(stop) {
+                s.back.push(s.stop())
+                s.return_to(stop)
+            }
+        }
+        .Again => {
+            let place = s.place.clone()
+            s.show(move place)
+        }
+        .Escape => s.escape()
+        .Tab(tab) => {
+            s.finding = false
+            s.find = ""
+            s.tab = tab
+            s.scroll = 0.0
+            s.visit += 1
+            s.read_more = false
+            s.expanded = ""
+            s.relist()
+        }
+        .Typing(on) => s.typing = on
+        .Scroll { dy, smooth } => {
+            s.scroll = clamp(s.scroll + dy, 0.0, s.scroll_max())
+            s.smooth = smooth
+        }
+
+        .SetLook(look) => s.prefs.look = look
+        .TogglePins => s.prefs.pins_open = !s.prefs.pins_open
+        .TogglePlaylists => s.prefs.playlists_open = !s.prefs.playlists_open
+        .TogglePin(card) => {
+            s.menu = .None
+            s.prefs.toggle_pin(card)
+            s.say(if s.prefs.is_pinned(card) { "Pinned ${card.title}" } else { "Unpinned ${card.title}" })
+        }
+        .MoveSection { section, by } => {
+            s.menu = .None
+            for i in 0..s.prefs.sections.len() {
+                if s.prefs.sections[i] == section {
+                    let to = i.to_i64() + by
+                    if to >= 0 { shift(mut s.prefs.sections, i, to.to_u64()) }
+                    break
+                }
+            }
+        }
+        .ResetSections => {
+            s.menu = .None
+            s.prefs.sections = []
+            s.prefs.complete()
+        }
+        .MoveShelf { shelf, by } => {
+            let shown = s.shelves()
+            for i in 0..shown.len() {
+                if shown[i].shelf == shelf {
+                    let to = i.to_i64() + by
+                    if to >= 0 { s.drop(Drag { of: .Shelf, from: i, to: to.to_u64(), dy: 0.0 }) }
+                    break
+                }
+            }
+        }
+        .PinShelf(shelf) => {
+            if s.menu is .Some(m) && m.of is .Shelf(_) { s.menu = .None }
+            for p in mut s.prefs.shelves { if p.shelf == shelf { p.pinned = !p.pinned } }
+        }
+        .HideShelf(shelf) => {
+            if s.menu is .Some(m) && m.of is .Shelf(_) { s.menu = .None }
+            for p in mut s.prefs.shelves { if p.shelf == shelf { p.hidden = !p.hidden } }
+        }
+        .Step { name, by, most } => {
+            let to = (s.steps.lookup_str(name) ?? 0) + by
+            s.steps.insert(move name, if to > most { most } else if to < 0 { 0 } else { to })
+        }
+        .Drag { of, from, dy, x, y, done } => {
+            let drag = Drag { of, from, to: s.landing(of, from, dy), dy, x, y }
+            s.drag = if done { .None } else { .Some(drag) }
+            s.landed = .None
+            if done {
+                s.landed = .Some((of, s.drop(drag)))
+                s.landed_ns = s.now_ns + LANDING_NS
+            }
+        }
+
+        .ToggleQueue => {
+            s.show_queue = !s.show_queue
+            if s.show_queue && s.session is .Ready && !s.own_queue { s.ask_queue() }
+        }
+        .ListView(on) => s.prefs.list_view = on
+        .SortBy(sort) => {
+            s.menu = .None
+            s.prefs.sort = sort
+        }
+        .GroupBy(group) => {
+            s.menu = .None
+            s.prefs.group = group
+            if !(s.place is .Library) { s.go(.Library) }
+        }
+        .LibraryQuery(text) => s.library_query = move text
+        .ToggleFolder { folder, card } => {
+            let picking = s.menu is .Some(m) && m.of is .Pick(_)
+            if s.folder(folder) is .Some(f) {
+                let was = f.lists.contains(card.id)
+                let next = f.without(card.id)
+                if !was { next.lists.push(card.id.clone()) }
+                s.prefs.folders = [if o.id == folder { next.clone() } else { o.clone() } for o in s.prefs.folders]
+                if !picking {
+                    s.menu = .None
+                    s.say(if was { "Removed from “${f.name}”" } else { "Added to “${f.name}”" })
+                }
+            }
+        }
+        .DeleteFolder(id) => {
+            s.menu = .None
+            if s.folder(id) is .Some(f) { s.say("Deleted “${f.name}”") }
+            s.prefs.folders = [f.clone() for f in s.prefs.folders if f.id != id]
+            s.prefs.pins = [c.clone() for c in s.prefs.pins if !(c.kind is .Folder && c.id == id)]
+            if s.place is .Open(card) { if card.kind is .Folder && card.id == id { s.go_back() } }
+        }
+        .NameText(text) | .PickText(text) => s.name = move text
+        .Named => s.use_name()
+        .PickList(id) => { if s.picked.contains(id) { s.picked = [p.clone() for p in s.picked if p != id] } else { s.picked.push(move id) } }
+        .PickFolder(id) => {
+            s.picked_folder = move id
+            s.name = ""
+        }
+        .Making(on) => {
+            s.making = on
+            s.made = ""
+            if on { cmds.focus(made_id()) } else { s.typing = false }
+        }
+        .MadeText(text) => s.made = move text
+        .PickDone => s.add_to_picked()
+
+        .ShowSong { lyrics } => {
+            s.menu = .None
+            if s.place is .Song && s.docked == lyrics {
+                // The same button leaves again.
+                s.go_back()
+            } else {
+                s.docked = lyrics
+                s.go(.Song)
+                if lyrics { s.tab = 0 }
+            }
+        }
+        .SongTab(tab) => {
+            if s.tab == tab || tab == 0 { s.docked = true }
+            s.tab = tab
+            s.pane = 0.0
+            s.visit += 1
+        }
+        .ScrollLyrics { dy, follow, most } => {
+            let at = clamp(follow + s.nudged(), 0.0, most)
+            if s.fold_song(dy, at) { return }
+            s.nudge = clamp(at + dy, 0.0, most) - follow
+            s.nudge_ns = s.now_ns + 4 * SECOND
+        }
+        .RollPane { dy, most } => { if !s.fold_song(dy, s.pane) { s.pane = clamp(s.pane + dy, 0.0, most) } }
+        .ToggleSizing => s.sizing = !s.sizing
+        .ToggleSync => {
+            s.prefs.unsynced = !s.prefs.unsynced
+            s.nudge = 0.0
+            s.nudge_ns = 0
+        }
+        .LyricSize(size) => s.prefs.lyric_size = clamp(size.round(), 16.0, 34.0)
+
+        .Query(text) => {
+            let typing = s.typing
+            s.search(move text)
+            s.typing = typing
+        }
+        .SearchFocused => {
+            s.go(.Search)
+            s.typing = true
+        }
+        .SearchNow => { if s.query_ns > 0 { s.query_ns = s.now_ns } else { s.prefs.remember_search(s.query.trim()) } }
+        .FocusSearch => {
+            s.go(.Search)
+            cmds.focus(search_id())
+        }
+        .ForgetSearch(text) => s.prefs.searches = [q.clone() for q in s.prefs.searches if q != text]
+        .ForgetSearches => s.prefs.searches = []
+        .MoreResults => {
+            if s.loading_more || s.tab == 0 || s.tab > 4 { return }
+            s.loading_more = true
+            s.jobs.push(.SearchMore { query: s.query.trim().clone(), tab: s.tab, from: s.pages[s.tab] * 10 })
+        }
+        .Find(open) => {
+            let can = if s.open_card() is .Some(c) { !(c.kind is .Folder) } else { false }
+            if s.place is .Library | .Shelf(.Show) { cmds.focus(filter_id()) } else if can {
+                s.set_finding(open)
+                if open { cmds.focus(find_id(s.artist() is .Some(_))) }
+            }
+        }
+        .FindText(text) => {
+            s.find = move text
+            s.scroll = 0.0
+            if s.artist() is .Some(_) { s.find_ns = s.now_ns + SECOND / 3 } else { s.relist() }
+        }
+        .PodcastQuery(text) => {
+            s.podcast_query = move text
+            s.podcast_ns = s.now_ns + SECOND / 3
+        }
+        .Genre(name) => {
+            let want = std.text.lower(name).replace("-", " ")
+            for i in 0..BROWSE.len {
+                let c = BROWSE[i]
+                if c.section == "Genres" && (std.text.lower(c.title).replace("-", " ") == want) {
+                    s.go(.Browse(i))
+                    s.ask_covers()
+                    return
+                }
+            }
+            s.search(move name)
+        }
+        .AlbumList(on) => {
+            s.album_list = on
+            s.expanded = ""
+        }
+        .Expand(id) => {
+            s.expanded_tracks = []
+            if s.expanded == id { s.expanded = "" } else {
+                s.expanded = id.clone()
+                for c in s.releases {
+                    if c.id == id { s.jobs.push(.Open(c.clone())) }
+                }
+            }
+        }
+        .ToggleOldest => {
+            s.oldest = !s.oldest
+            s.relist()
+        }
+        .ToggleSavedOnly => {
+            s.saved_only = !s.saved_only
+            s.relist()
+        }
+        .ReadMore => s.read_more = !s.read_more
+
+        .Play { list, at, context } => s.play(list, at, move context)
+        .PlayRow { of, at } => {
+            let (list, context) = s.rows(of)
+            if at >= list.len() { return }
+            // A search or a sort shows some of the list, but all of it plays.
+            if of is .Open && s.artist() is .None {
+                for i in 0..s.tracks.len() {
+                    if s.tracks[i].uri == list[at].uri {
+                        s.play(s.tracks.clone(), i, move context)
+                        s.ask_covers()
+                        return
+                    }
+                }
+            }
+            s.play(list, at, move context)
+        }
+        .PlayCard(card) => {
+            s.menu = .None
+            let uri = card.uri()
+            if s.context == uri { s.toggle_play() }
+            else if card.kind is .Repeat { s.play(s.month.clone(), 0, move uri) }
+            else if card.kind is .Liked { s.jobs.push(.Play { context: "liked", uri: "", rest: [], here: s.here() }) }
+            else {
+                s.context = uri.clone()
+                s.own_queue = false
+                s.jobs.push(.Play { context: move uri, uri: "", rest: [], here: s.here() })
+                if s.here() { s.sound.push(.Activate) }
+            }
+        }
+        .PlayOpen => {
+            s.menu = .None
+            if s.open_card() is .Some(card) {
+                let uri = card.uri()
+                let ours = s.context == uri && s.tracks.any { t => s.is_current(t) }
+                if ours { s.toggle_play() } else {
+                    let list = s.tracks.clone()
+                    s.play(list, 0, move uri)
+                }
+            }
+        }
+        .ShuffleOpen => {
+            s.menu = .None
+            if s.open_card() is .Some(card) && s.tracks.len() > 0 {
+                if !s.now.shuffle {
+                    s.now.shuffle = true
+                    s.control(.Shuffle(true))
+                }
+                let list = s.tracks.clone()
+                let at = (s.now_ns / 1_000_000) % list.len()
+                if s.is_current(list[at]) { at = (at + 1) % list.len() }
+                s.play(list, at, card.uri())
+            }
+        }
+        .PlayQueued(i) => s.play_queued(i)
+        .TogglePlay => s.toggle_play()
+        .Pause => { if s.now.playing { s.toggle_play() } }
+        .Skip { forward } => s.skip(forward)
+        .SeekTo(ms) => s.seek(ms)
+        .DragSeek(ratio) => s.held = .Some(ratio)
+        .DropSeek(ratio) => {
+            s.held = .None
+            if s.now.track is .Some(t) { s.seek((ratio * t.ms.to_f32()).to_u64()) }
+        }
+        .SeekBy(delta) => {
+            let to = s.position().to_i64() + delta
+            s.seek(if to > 0 { to.to_u64() } else { 0 })
+        }
+        .SetVolume(ratio) => {
+            if s.now.volume > 0 { s.loud = s.now.volume }
+            s.now.volume = (ratio * 100.0).to_u64()
+        }
+        .DropVolume(ratio) => s.set_volume((ratio * 100.0).to_u64())
+        .VolumeBy(by) => {
+            let to = s.now.volume.to_i64() + by
+            s.set_volume(if to > 0 { to.to_u64() } else { 0 })
+        }
+        .ToggleMute => s.set_volume(if s.now.volume == 0 { std.num.max<u64>(s.loud, 5) } else { 0 })
+        .ToggleShuffle => {
+            s.now.shuffle = !s.now.shuffle
+            s.control(.Shuffle(s.now.shuffle))
+        }
+        .CycleRepeat => {
+            s.now.repeat = match s.now.repeat { .Off => .All, .All => .One, .One => .Off }
+            s.control(.Repeat(s.now.repeat))
+        }
+
+        .Popup(menu) => {
+            if menu.of is .Devices && s.session is .Ready { s.jobs.push(.Devices) }
+            s.name = ""
+            s.picked = []
+            s.picked_folder = ""
+            s.making = false
+            s.made = ""
+            if menu.of is .Name(what) {
+                if what is .Rename(id) { if s.folder(id) is .Some(f) { s.name = f.name.clone() } }
+                cmds.focus(name_id())
+            }
+            s.menu = .Some(move menu)
+        }
+        .ClosePopup => {
+            s.menu = .None
+            s.typing = false
+        }
+        .PlayNext(track) => {
+            s.menu = .None
+            s.say("Playing “${track.title}” next")
+            let _ = s.queue.insert(0, move track) ?? ()
+            s.added += 1
+            s.own_queue = true
+        }
+        .Enqueue(tracks) => s.enqueue(tracks)
+        .EnqueueOpen => { if s.tracks.len() > 0 { s.enqueue([t.clone() for t in s.tracks[0..std.num.min<u64>(s.tracks.len(), 50)]]) } }
+        .Unqueue(i) => {
+            s.menu = .None
+            if i < s.queue.len() {
+                let _ = s.queue.remove(i) ?? return
+                if i < s.added { s.added -= 1 }
+                s.own_queue = true
+            }
+        }
+        .QueueFirst(i) => {
+            s.menu = .None
+            shift(mut s.queue, i, 0)
+            s.own_queue = true
+        }
+        .ResetQueue => {
+            s.own_queue = false
+            s.added = 0
+            s.ask_queue()
+        }
+        .RefreshQueue => { if !s.guest() && !s.own_queue { s.ask_queue() } }
+
+        .Choose(uri) => {
+            s.menu = .None
+            if s.chosen.contains(uri) { s.chosen = [u.clone() for u in s.chosen if u != uri] } else { s.chosen.push(move uri) }
+        }
+        .ChooseAll => {
+            s.menu = .None
+            s.chosen = [s.tracks[i].uri.clone() for i in s.listed]
+        }
+        .ChooseNone => {
+            s.menu = .None
+            s.chosen = []
+        }
+        .Like(tracks) => {
+            s.menu = .None
+            if tracks.len() == 0 { return }
+            // Several are saved together, unless all of them already are.
+            let on = tracks.any { t => !s.likes(t) }
+            s.set_liked([t.uri.clone() for t in tracks], on)
+            if tracks.len() > 1 { s.say(if on { "Saved ${tracks.len()} songs" } else { "Removed ${tracks.len()} songs from Liked Songs" }) }
+            if s.place is .Open(card) && card.kind is .Liked | .Episodes && !on {
+                s.tracks = [t.clone() for t in s.tracks if !tracks.any({ o => o.uri == t.uri })]
+                s.chosen = []
+                s.relist()
+            }
+        }
+        .LikeCard(card) => s.like_card(card)
+        .AddTo { playlist, tracks } => {
+            s.menu = .None
+            s.chosen = []
+            s.jobs.push(.AddTo { playlist, uris: [t.uri.clone() for t in tracks] })
+        }
+        .RemoveFrom { playlist, uris } => {
+            s.menu = .None
+            s.chosen = []
+            s.tracks = [t.clone() for t in s.tracks if !uris.contains(t.uri)]
+            s.relist()
+            for p in mut s.playlists { if p.id == playlist.id { p.count = if p.count > uris.len() { p.count - uris.len() } else { 0 } } }
+            s.say(if uris.len() == 1 { "Removed from “${playlist.title}”" } else { "Removed ${uris.len()} songs from “${playlist.title}”" })
+            s.jobs.push(.RemoveFrom { playlist, uris })
+        }
+        .Transfer(id) => {
+            s.menu = .None
+            for d in s.devices {
+                if d.id == id {
+                    s.now.device = d.name.clone()
+                    s.say("Playing on ${d.name}")
+                }
+            }
+            s.control(.Transfer { id, play: s.now.playing })
+        }
+        .CopyLink(track) => {
+            s.menu = .None
+            let link = web_link(track.uri)
+            s.say(if link.len() > 0 { "Copied ${site(track.uri)} link" } else { "Copied song title" })
+            s.clipboard = .Some(if link.len() > 0 { link } else { "${track.title} — ${track.artist}" })
+        }
+        .CopyCard(card) => {
+            s.menu = .None
+            s.clipboard = .Some(web_link(card.uri()))
+            s.say("Copied ${site(card.uri())} link")
+        }
+        .OpenLink(url) => {
+            s.menu = .None
+            if url.len() > 0 { s.jobs.push(.OpenPage(move url)) }
+        }
+        .CloseToast => s.toast_ns = 0
+
+        .SoundKey(text) => s.sound_key = move text
+        .SetUpSound => {
+            let key = s.sound_key.trim().clone()
+            if (s.speaker.phase is .NeedsKey || s.new_key) && key.len() == 0 { return }
+            s.sound_key = ""
+            s.new_key = false
+            s.typing = false
+            s.sound.push(.SetUpSound(move key))
+        }
+        .UpdateSound => s.sound.push(.UpdateSound)
+        .StopSound => s.sound.push(.StopSound)
+        .PairAgain => s.sound.push(.PairAgain)
+        .Activate => {
+            s.menu = .None
+            s.sound.push(.Activate)
+        }
+        .ChangeKey => {
+            s.new_key = !s.new_key
+            s.sound_key = ""
+        }
+        .GetKey => s.jobs.push(.OpenPage(SOLOIST_KEYS))
+    }
+    s.ask_people()
+    s.ask_covers()
+}
+
+/// How often the moving bars take a step.
+const DANCE_NS: u64 = SECOND / 10
+/// How long before a song's end the app's own queue goes on, or Spotify would start what it thinks is next.
+const HANDOVER_MS: u64 = 600
+
+/// Whether Spotify is asked from time to time what plays. This computer's player says it by itself.
+priv fn State.polls(s: State) -> bool { s.session is .Ready && !s.speaker.active && !s.hidden }
+
+/// When there is next something to do or show that only time brings, or nothing. Until then the app
+/// can sleep. `tick` does what is due then.
+pub fn State.next_due(s: State) -> Option<u64> {
+    let times: Vec<u64> = []
+    if s.landed is .Some(_) { times.push(s.landed_ns) }
+    for ns in [s.toast_ns, s.nudge_ns] { if ns > s.now_ns { times.push(ns) } }
+    for ns in [s.query_ns, s.find_ns, s.podcast_ns] { if ns > 0 { times.push(ns) } }
+    if s.polls() { times.push(s.poll_ns) }
+    if s.tile_ns is .Some(ns) && s.next_tile() is .Some(_) { times.push(ns) }
+    if s.now.track is .Some(t) && s.now.playing && s.held is .None {
+        let at = s.position()
+        let marks: Vec<u64> = []
+        if s.own_queue && s.queue.len() > 0 { marks.push(std.num.max<u64>(t.ms, HANDOVER_MS) - HANDOVER_MS) }
+        if !s.hidden && at < t.ms {
+            marks.push((at / 1000 + 1) * 1000)
+            if s.place is .Song && s.lyrics is .Synced(lines) { for l in lines { if l.ms > at { marks.push(l.ms) } } }
+            if s.dancing { times.push(s.now_ns + DANCE_NS) }
+        }
+        for ms in marks { times.push(s.heard_ns + (if ms > s.now.ms { ms - s.now.ms } else { 0 }) * 1_000_000) }
+    }
+    let first: Option<u64> = .None
+    for ns in times { if !(first is .Some(sooner) && sooner <= ns) { first = .Some(ns) } }
+    first
+}
+
+/// Moves time on to `ns`, which ends songs and starts searches the user has stopped typing. True
+/// when another song started.
+priv fn State.tick(mut s: State, ns: u64) -> bool {
+    let next = false
+    s.now_ns = ns
+    if s.heard_ns == 0 { s.heard_ns = ns }
+    if ns >= s.landed_ns { s.landed = .None }
+    if s.now.track is .Some(t) && s.now.playing && s.held is .None && t.ms > 0 {
+        let at = s.position()
+        if s.own_queue && s.queue.len() > 0 && at + HANDOVER_MS >= t.ms {
+            s.play_queued(0)
+            next = true
+        }
+    }
+    if s.polls() && ns >= s.poll_ns {
+        s.poll_ns = ns + 10 * SECOND
+        s.jobs.push(.Sync)
+        if s.show_queue && !s.own_queue { s.ask_queue() }
+    }
+    if s.query_ns > 0 && ns >= s.query_ns {
+        s.query_ns = 0
+        let query = s.query.trim().clone()
+        s.prefs.remember_search(query)
+        s.jobs.push(.Search(move query))
+    }
+    if s.find_ns > 0 && ns >= s.find_ns {
+        s.find_ns = 0
+        let query = s.find.trim().clone()
+        if s.artist() is .Some(artist) && query.len() > 0 { s.jobs.push(.SearchArtist { artist: artist.clone(), query: move query }) }
+    }
+    if s.podcast_ns > 0 && ns >= s.podcast_ns {
+        s.podcast_ns = 0
+        let query = s.podcast_query.trim().clone()
+        if query.len() > 0 && !s.guest() { s.jobs.push(.SearchPodcasts(move query)) }
+    }
+    s.fill_tiles()
+    next
+}
+
+/// Lets go of everything that came from an account, or from being without one.
+priv fn State.clear(mut s: State) {
+    s.me = ""
+    s.photo = ""
+    s.playlists = []
+    s.albums = []
+    s.artists = []
+    s.shows = []
+    s.recent = []
+    s.fresh = []
+    s.played_last = []
+    s.month = []
+    s.years = []
+    s.latest = []
+    s.tiles = []
+    // The home page goes first.
+    s.tile_ns = .Some(s.now_ns + 5 * SECOND)
+    s.liked = Map.new()
+    s.now = Playback { track: .None }
+    s.queue = []
+    s.own_queue = false
+    s.added = 0
+    s.devices = []
+    s.lyrics = .Missing
+    s.lyrics_for = ""
+    s.facts = .None
+    s.facts_for = ""
+    s.query = ""
+    s.query_ns = 0
+    s.searched = ""
+    s.found = Found {}
+    s.browse = Found {}
+    s.browsed = .None
+    s.podcast_query = ""
+    s.podcasts = Found {}
+    s.podcasts_for = ""
+}
+
+/// Back to the home page, with nothing to go back to.
+priv fn State.reset(mut s: State) {
+    s.back = []
+    s.forward = []
+    s.context = ""
+    s.show(.Home)
+}
+
+pub fn clamp(x: f32, low: f32, high: f32) -> f32 { if x < low { low } else if x > high { high } else { x } }

@@ -1,0 +1,839 @@
+/// Spotify's Web API, and signing in to it.
+namespace timbre
+
+const CLIENT_ID: str = "630ba5a65b20436c884fc17748cccd0d"
+const REDIRECT: str = "http://127.0.0.1:8888/callback"
+const REDIRECT_PORT: u16 = 8888
+const SCOPES: str = "user-read-private user-read-playback-state user-read-currently-playing user-modify-playback-state user-library-read user-library-modify user-read-recently-played user-top-read user-follow-read user-follow-modify user-read-playback-position playlist-read-private playlist-read-collaborative playlist-modify-private playlist-modify-public"
+const API: str = "https://api.spotify.com/v1"
+const TOKEN_URL: str = "https://accounts.spotify.com/api/token"
+
+pub enum ApiError {
+    /// There is no sign-in, or Spotify ended it.
+    SignedOut
+    Offline
+    Status { code: u16, reason: str }
+    /// Spotify answered with something this app can't read.
+    Unreadable
+}
+
+/// The sign-in. `expires` is in seconds since 1970.
+@derive(std.Json)
+pub struct Tokens { access_token: str, refresh_token: str, expires: i64 }
+
+@derive(std.Json) struct TokenReply {
+    access_token: str
+    @std.Json(default: true) refresh_token: str
+    expires_in: i64
+}
+@derive(std.Json) struct ImageReply { url: str, @std.Json(default: true) width: Option<u64> }
+@derive(std.Json) struct ArtistReply {
+    @std.Json(default: true) id: Option<str>
+    @std.Json(default: true) name: str
+    @std.Json(default: true) images: Option<Vec<ImageReply>>
+}
+@derive(std.Json) struct AlbumReply {
+    @std.Json(default: true) id: Option<str>
+    @std.Json(default: true) name: str
+    @std.Json(default: true) images: Option<Vec<ImageReply>>
+    @std.Json(default: true) artists: Vec<ArtistReply>
+    @std.Json(default: true) release_date: Option<str>
+    @std.Json(default: true) total_tracks: u64
+    @std.Json(default: true) album_group: Option<str>
+    @std.Json(default: true) album_type: Option<str>
+}
+@derive(std.Json) struct ShowReply {
+    @std.Json(default: true) id: Option<str>
+    @std.Json(default: true) name: str
+    @std.Json(default: true) publisher: Option<str>
+    @std.Json(default: true) description: Option<str>
+    @std.Json(default: true) images: Option<Vec<ImageReply>>
+    @std.Json(default: true) total_episodes: u64
+}
+@derive(std.Json) struct ResumeReply { @std.Json(default: true) fully_played: bool, @std.Json(default: true) resume_position_ms: u64 }
+/// A song or a podcast episode, which Spotify mixes in the same lists.
+@derive(std.Json) struct TrackReply {
+    uri: str
+    name: str
+    duration_ms: u64
+    @std.Json(default: true) artists: Vec<ArtistReply>
+    @std.Json(default: true) album: Option<AlbumReply>
+    @std.Json(default: true) show: Option<ShowReply>
+    @std.Json(default: true) images: Option<Vec<ImageReply>>
+    @std.Json(default: true) explicit: bool
+    @std.Json(default: true) description: Option<str>
+    @std.Json(default: true) release_date: Option<str>
+    @std.Json(default: true) resume_point: Option<ResumeReply>
+}
+/// A row of a playlist. New replies say `item` where older ones say `track`.
+@derive(std.Json) struct RowReply { @std.Json(default: true) episode: Option<TrackReply>, @std.Json(default: true) item: Option<TrackReply>, @std.Json(default: true) track: Option<TrackReply> }
+@derive(std.Json) struct RowsReply { items: Vec<RowReply>, @std.Json(default: true) next: Option<str>, @std.Json(default: true) total: u64 }
+@derive(std.Json) struct OwnerReply { @std.Json(default: true) id: Option<str>, @std.Json(default: true) display_name: Option<str> }
+@derive(std.Json) struct CountReply { @std.Json(default: true) total: u64 }
+@derive(std.Json) struct PlaylistReply {
+    id: str
+    name: str
+    @std.Json(default: true) images: Option<Vec<ImageReply>>
+    @std.Json(default: true) owner: Option<OwnerReply>
+    @std.Json(default: true) items: Option<CountReply>
+    @std.Json(default: true) tracks: Option<CountReply>
+}
+@derive(std.Json) struct PlaylistsReply { items: Vec<Option<PlaylistReply>>, @std.Json(default: true) next: Option<str> }
+@derive(std.Json) struct DeviceReply {
+    @std.Json(default: true) id: Option<str>, @std.Json(default: true, rename: "type") kind: str, @std.Json(default: true) name: str
+    @std.Json(default: true) is_restricted: bool, @std.Json(default: true) volume_percent: Option<u64>
+}
+@derive(std.Json) struct DevicesReply { devices: Vec<DeviceReply> }
+@derive(std.Json) struct PlaybackReply {
+    @std.Json(default: true) device: Option<DeviceReply>
+    @std.Json(default: true) is_playing: bool
+    @std.Json(default: true) progress_ms: Option<u64>
+    @std.Json(default: true) shuffle_state: bool
+    @std.Json(default: true) repeat_state: str
+    @std.Json(default: true) item: Option<TrackReply>
+}
+@derive(std.Json) struct QueueReply { @std.Json(default: true) queue: Vec<TrackReply> }
+
+@derive(std.Json) struct MeReply { @std.Json(default: true) display_name: Option<str>, @std.Json(default: true) images: Option<Vec<ImageReply>> }
+@derive(std.Json) struct AlbumRowReply { album: AlbumReply }
+@derive(std.Json) struct AlbumRowsReply { items: Vec<AlbumRowReply>, @std.Json(default: true) next: Option<str> }
+@derive(std.Json) struct AlbumsReply { items: Vec<Option<AlbumReply>>, @std.Json(default: true) next: Option<str> }
+@derive(std.Json) struct ArtistsReply { items: Vec<Option<ArtistReply>>, @std.Json(default: true) next: Option<str> }
+@derive(std.Json) struct FollowedReply { artists: ArtistsReply }
+@derive(std.Json) struct ShowsReply { items: Vec<Option<ShowReply>> }
+@derive(std.Json) struct ShowRowReply { show: ShowReply }
+@derive(std.Json) struct ShowRowsReply { items: Vec<ShowRowReply> }
+@derive(std.Json) struct TracksReply { items: Vec<Option<TrackReply>>, @std.Json(default: true) next: Option<str> }
+@derive(std.Json) struct FoundReply {
+    @std.Json(default: true) tracks: Option<TracksReply>
+    @std.Json(default: true) artists: Option<ArtistsReply>
+    @std.Json(default: true) albums: Option<AlbumsReply>
+    @std.Json(default: true) playlists: Option<PlaylistsReply>
+    @std.Json(default: true) shows: Option<ShowsReply>
+    @std.Json(default: true) episodes: Option<TracksReply>
+}
+
+// Reading
+
+pub fn load_me(mut account: Account) -> (str, str) needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    let me = read<MeReply>(call(mut account, .Get, "/me", "")?)?
+    (me.display_name.clone() ?? "", pick_image(me.images, 64))
+}
+
+/// The user's playlists, albums, artists or podcasts.
+pub fn load_shelf(mut account: Account, kind: Kind) -> Vec<Card> needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    match kind {
+        .Album => {
+            let out: Vec<Card> = []
+            for at in 0..4u64 {
+                let page = read<AlbumRowsReply>(call(mut account, .Get, "/me/albums?limit=50&offset=${at * 50}", "")?)?
+                for r in page.items { out.push(album_card(r.album)) }
+                if page.next is .None { break }
+            }
+            out
+        }
+        .Artist => {
+            let out = artist_cards(read<FollowedReply>(call(mut account, .Get, "/me/following?type=artist&limit=50", "")?)?.artists)
+            // Those followed first, then the most played of the rest.
+            for a in artist_cards(read<ArtistsReply>(call(mut account, .Get, "/me/top/artists?limit=20", "")?)?) {
+                if !out.any({ o => o.id == a.id }) { out.push(a.clone()) }
+            }
+            out
+        }
+        .Show => [show_card(r.show) for r in read<ShowRowsReply>(call(mut account, .Get, "/me/shows?limit=50", "")?)?.items]
+        _ => {
+            let out: Vec<Card> = []
+            for at in 0..10u64 {
+                let page = read<PlaylistsReply>(call(mut account, .Get, "/me/playlists?limit=50&offset=${at * 50}", "")?)?
+                for c in playlist_cards(page) { out.push(c.clone()) }
+                if page.next is .None { break }
+            }
+            out
+        }
+    }
+}
+
+/// What was played last, each once: the albums, and the songs.
+pub fn load_recent(mut account: Account) -> (Vec<Card>, Vec<Track>) needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    let cards: Vec<Card> = []
+    let tracks: Vec<Track> = []
+    for row in read<RowsReply>(call(mut account, .Get, "/me/player/recently-played?limit=50", "")?)?.items {
+        let .Some(t) = row.track else { continue }
+        if !tracks.any({ o => o.uri == t.uri }) { tracks.push(track_of(t)) }
+        if t.album is .Some(a) {
+            let card = album_card(a)
+            if card.id.len() > 0 && !cards.any({ o => o.id == card.id }) { cards.push(move card) }
+        }
+    }
+    (cards, tracks)
+}
+
+/// The songs played most, over `range`: `short_term` is about a month.
+pub fn load_top(mut account: Account, range: str) -> Vec<Track> needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    tracks_of(read<TracksReply>(call(mut account, .Get, "/me/top/tracks?time_range=${range}&limit=50", "")?)?)
+}
+
+fn add_dated(mut dated: Vec<(str, Card)>, page: AlbumsReply) {
+    for item in page.items { if item is .Some(a) {
+        let card = album_card(a)
+        if !dated.any({ d => d.1.id == card.id }) { dated.push((a.release_date.clone() ?? "", move card)) }
+    } }
+}
+
+/// The newest releases of `artists`, newest first.
+pub fn load_new(mut account: Account, artists: [Card]) -> Vec<Card> needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    let dated: Vec<(str, Card)> = []
+    for artist in artists { add_dated(mut dated, read<AlbumsReply>(call(mut account, .Get, "/artists/${artist.id}/albums?include_groups=album,single&limit=3", "")?)?) }
+    if dated.len() == 0 { if find_all(mut account, "tag:new", "album", 0)?.albums is .Some(page) { add_dated(mut dated, page) } }
+    dated.sort_by { (a: (str, Card), b: (str, Card)) -> Ordering => b.0.cmp(a.0) }
+    dated.truncate(12)
+    [c.clone() for (_, c) in dated]
+}
+
+/// The newest episodes of `shows`, newest first.
+pub fn load_latest(mut account: Account, shows: [Card]) -> Vec<Track> needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    let out: Vec<Track> = []
+    for show in shows {
+        for t in tracks_of(read<TracksReply>(call(mut account, .Get, "/shows/${show.id}/episodes?limit=4", "")?)?) { out.push(within(t, show)) }
+    }
+    out.sort_by { (a: Track, b: Track) -> Ordering => b.added.cmp(a.added) }
+    out.truncate(16)
+    out
+}
+
+/// `card` with its name, picture and maker, for one that was opened from a song and lacks them.
+pub fn load_card(mut account: Account, card: Card) -> Card needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    if card.kind is .Artist && card.id.len() == 0 {
+        // Only its name is known.
+        if find_all(mut account, "artist:\"${card.title}\"", "artist", 0)?.artists is .Some(page) { for a in artist_cards(page) { return a.clone() } }
+        return card.clone()
+    }
+    match card.kind {
+        .Artist => if card.cover.len() == 0 { return artist_card(read<ArtistReply>(call(mut account, .Get, "/artists/${card.id}", "")?)?) }
+        .Album => if card.cover.len() == 0 || card.artist_id.len() == 0 || card.year.len() == 0 { return album_card(read<AlbumReply>(call(mut account, .Get, "/albums/${card.id}", "")?)?) }
+        .Show => if card.cover.len() == 0 || card.about.len() == 0 { return show_card(read<ShowReply>(call(mut account, .Get, "/shows/${card.id}", "")?)?) }
+        .Playlist => if card.title.len() == 0 { return playlist_card(read<PlaylistReply>(call(mut account, .Get, "/playlists/${card.id}", "")?)?) }
+        _ => {}
+    }
+    card.clone()
+}
+
+/// The artists with these ids. Spotify no longer gives several at once.
+pub fn load_people(mut account: Account, ids: [str]) -> Vec<Card> needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    let out: Vec<Card> = []
+    for id in ids {
+        if out.len() >= 6 { break }
+        out.push(artist_card(read<ArtistReply>(call(mut account, .Get, "/artists/${id}", "")?)?))
+    }
+    out
+}
+
+pub fn load_episode(mut account: Account, track: Track) -> Track needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    let id = track.uri[track.uri.rfind(":") ?? 0..track.uri.len()].clone().replace(":", "")
+    let full = track_of(read<TrackReply>(call(mut account, .Get, "/episodes/${id}", "")?)?)
+    if full.cover.len() == 0 { full.cover = track.cover.clone() }
+    full
+}
+
+/// Up to 500 tracks of what `card` opens, or an artist's best known.
+pub fn load_tracks(mut account: Account, card: Card) -> Vec<Track> needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    if card.kind is .Artist { return artist_tracks(mut account, card)? }
+    let base = match card.kind {
+        .Liked => "/me/tracks"
+        .Episodes => "/me/episodes"
+        .Album => "/albums/${card.id}/tracks"
+        .Show => "/shows/${card.id}/episodes"
+        _ => "/playlists/${card.id}/items"
+    }
+    let out: Vec<Track> = []
+    let offset: u64 = 0
+    while offset < 500 {
+        let reply = call(mut account, .Get, "${base}?limit=50&offset=${offset}", "")?
+        let more = false
+        if card.kind is .Album | .Show {
+            let page = read<TracksReply>(move reply)?
+            for t in tracks_of(page) { out.push(within(t, card)) }
+            more = page.next is .Some(_)
+        } else {
+            let page = read<RowsReply>(move reply)?
+            for row in page.items { if row_track(row) is .Some(t) { out.push(track_of(t)) } }
+            more = page.next is .Some(_)
+        }
+        if !more { break }
+        offset += 50
+    }
+    out
+}
+
+fn tracks_of(page: TracksReply) -> Vec<Track> {
+    let out: Vec<Track> = []
+    for item in page.items { if item is .Some(t) { out.push(track_of(t)) } }
+    out
+}
+
+/// `t` with what it belongs to, which Spotify leaves out of an album's or podcast's own list.
+fn within(t: Track, card: Card) -> Track {
+    let track = t.clone()
+    if track.cover.len() == 0 { track.cover = card.cover.clone() }
+    if track.artist.len() == 0 { track.artist = if card.kind is .Show { card.title.clone() } else { card.sub.clone() } }
+    track.album = card.title.clone()
+    track.album_id = card.id.clone()
+    if track.year.len() == 0 { track.year = card.year.clone() }
+    track
+}
+
+/// Spotify no longer lists an artist's top tracks, so this searches for them, as the Go app does.
+fn artist_tracks(mut account: Account, artist: Card) -> Vec<Track> needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    let out: Vec<Track> = []
+    for page in 0..3u64 {
+        let .Some(found) = find_all(mut account, "artist:\"${artist.title}\"", "track", page * 10)?.tracks else { break }
+        for t in tracks_of(found) {
+            let theirs = t.artists.any { a => a.id == artist.id }
+            if theirs && !out.any({ o => o.uri == t.uri }) { out.push(t.clone()) }
+        }
+        if found.next is .None { break }
+    }
+    out
+}
+
+/// Songs to go on with after `track`: by its artist, from its album, and of its genre.
+pub fn load_similar(mut account: Account, track: Track, genre: str) -> Vec<Track> needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    let lists: Vec<Vec<Track>> = []
+    if track.artists.len() > 0 && track.artists[0].id.len() > 0 {
+        let theirs = artist_tracks(mut account, track.artists[0].card())?
+        theirs.truncate(10)
+        lists.push(move theirs)
+    }
+    if track.album_card() is .Some(album) { lists.push(load_tracks(mut account, album)?) }
+    if genre.len() > 0 { if find_all(mut account, "genre:\"${genre}\"", "track", 0)?.tracks is .Some(page) { lists.push(tracks_of(page)) } }
+    let out: Vec<Track> = []
+    for list in lists { for t in list {
+        if out.len() < 20 && t.uri != track.uri && t.title != track.title && !out.any({ o => o.uri == t.uri || o.title == t.title && o.artist == t.artist }) { out.push(t.clone()) }
+    } }
+    out
+}
+
+pub fn load_releases(mut account: Account, artist: Card) -> Vec<Card> needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    let out: Vec<Card> = []
+    for group in ["album", "single", "compilation", "appears_on"] {
+        for page in 0..3u64 {
+            let reply = read<AlbumsReply>(call(mut account, .Get, "/artists/${artist.id}/albums?include_groups=${group}&limit=10&offset=${page * 10}", "")?)?
+            for item in reply.items {
+                let .Some(a) = item else { continue }
+                let card = album_card(a)
+                card.group = group.clone()
+                if !out.any({ o => o.id == card.id }) { out.push(move card) }
+            }
+            if reply.items.len() < 10 { break }
+        }
+    }
+    out
+}
+
+/// One page of a search for `kinds`, such as `track,album`.
+fn find_all(mut account: Account, text: str, kinds: str, from: u64) -> FoundReply needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    let query = "type=${kinds}&limit=10&offset=${from}"
+    add_query(mut query, "q", text)
+    read<FoundReply>(call(mut account, .Get, "/search?${query}", "")?)?
+}
+
+fn found_of(reply: FoundReply) -> Found {
+    let found = Found {}
+    if reply.tracks is .Some(page) {
+        found.tracks = tracks_of(page)
+        found.more[1] = page.next is .Some(_)
+    }
+    if reply.artists is .Some(page) {
+        found.artists = artist_cards(page)
+        found.more[2] = page.next is .Some(_)
+    }
+    if reply.albums is .Some(page) {
+        for a in page.items { if a is .Some(a) { found.albums.push(album_card(a)) } }
+        found.more[3] = page.next is .Some(_)
+    }
+    if reply.playlists is .Some(page) {
+        // Spotify no longer lets apps open the playlists it makes itself.
+        for entry in page.items { if entry is .Some(p) { if !(p.owner is .Some(o) && o.id == .Some("spotify")) { found.playlists.push(playlist_card(p)) } } }
+        found.more[4] = page.next is .Some(_)
+    }
+    if reply.shows is .Some(page) { for w in page.items { if w is .Some(w) { found.shows.push(show_card(w)) } } }
+    if reply.episodes is .Some(page) { found.episodes = tracks_of(page) }
+    found
+}
+
+pub fn search(mut account: Account, text: str) -> Found needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    found_of(find_all(mut account, text, "track,artist,album,playlist", 0)?)
+}
+
+/// The results after `from` for the search page's tab `tab`.
+pub fn search_more(mut account: Account, text: str, tab: u64, from: u64) -> Found needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    let kind = match tab { 1 => "track", 2 => "artist", 3 => "album", _ => "playlist" }
+    found_of(find_all(mut account, text, kind, from)?)
+}
+
+pub fn search_artist(mut account: Account, artist: Card, text: str) -> Found needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    let all = found_of(find_all(mut account, "${text} artist:\"${artist.title}\"", "track,album", 0)?)
+    Found { tracks: [t.clone() for t in all.tracks if t.artists.any({ a => a.id == artist.id })], albums: [a.clone() for a in all.albums if a.artist_id == artist.id] }
+}
+
+pub fn search_podcasts(mut account: Account, text: str) -> Found needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    found_of(find_all(mut account, text, "show,episode", 0)?)
+}
+
+/// What a browse category holds.
+pub fn load_browse(mut account: Account, c: Category) -> Found needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    let found = found_of(find_all(mut account, c.query, c.kinds, 0)?)
+    if c.playlists.len() > 0 { found.playlists = found_of(find_all(mut account, c.playlists, "playlist", 0)?).playlists }
+    // Spotify can't look for albums by genre, so they come from its songs.
+    if found.albums.len() == 0 && c.kinds.contains("artist") {
+        for t in found.tracks { if t.album_card() is .Some(a) { if !found.albums.any({ o => o.id == a.id }) { found.albums.push(a.clone()) } } }
+    }
+    found
+}
+
+/// Covers for a browse category's tile, by a single search.
+pub fn load_tile(mut account: Account, c: Category) -> Vec<str> needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    found_of(find_all(mut account, c.query, c.kinds, 0)?).covers()
+}
+
+pub fn load_devices(mut account: Account) -> Vec<Device> needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    let out: Vec<Device> = []
+    for d in read<DevicesReply>(call(mut account, .Get, "/me/player/devices", "")?)?.devices {
+        if d.is_restricted { continue }
+        if d.id is .Some(id) { out.push(Device { id: id.clone(), name: d.name.clone(), kind: d.kind.clone() }) }
+    }
+    out
+}
+
+/// Whether each of `uris` is in the user's library. Spotify takes 40 at a time.
+pub fn load_liked(mut account: Account, uris: [str]) -> Vec<bool> needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    let out: Vec<bool> = []
+    for part in parts(uris, 40) {
+        for liked in read<Vec<bool>>(call(mut account, .Get, "/me/library/contains?uris=${std.text.join(part, ",")}", "")?)? { out.push(liked) }
+    }
+    out
+}
+
+@derive(std.Json) struct UrisBody { uris: Vec<str> }
+@derive(std.Json) struct UriItem { uri: str }
+@derive(std.Json) struct ItemsBody { items: Vec<UriItem> }
+@derive(std.Json) struct NewPlaylistBody { name: str, public: bool }
+@derive(std.Json) struct TransferBody { device_ids: Vec<str>, play: bool }
+
+/// Saves `uris` to the library, or takes them out. They can be of any kind.
+pub fn set_liked(mut account: Account, uris: [str], on: bool) needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    for part in parts(uris, 40) { let _ = call(mut account, if on { .Put } else { .Delete }, "/me/library?uris=${std.text.join(part, ",")}", "")? }
+}
+
+pub fn add_to_playlist(mut account: Account, playlist: str, uris: [str]) needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    for part in parts(uris, 100) { let _ = call(mut account, .Post, "/playlists/${playlist}/items", std.json.encode<UrisBody>(UrisBody { uris: part.clone() }))? }
+}
+
+pub fn remove_from_playlist(mut account: Account, playlist: str, uris: [str]) needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    for part in parts(uris, 100) {
+        let _ = call(mut account, .Delete, "/playlists/${playlist}/items", std.json.encode<ItemsBody>(ItemsBody { items: [UriItem { uri: u.clone() } for u in part] }))?
+    }
+}
+
+pub fn new_playlist(mut account: Account, name: str) -> Card needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    playlist_card(read<PlaylistReply>(call(mut account, .Post, "/me/playlists", std.json.encode<NewPlaylistBody>(NewPlaylistBody { name: name.clone(), public: false }))?)?)
+}
+
+/// `uris` in runs of at most `size`, as Spotify takes only so many at a time.
+fn parts(uris: [str], size: u64) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    let at: u64 = 0
+    while at < uris.len {
+        let end = std.num.min<u64>(at + size, uris.len)
+        out.push([u.clone() for u in uris[at..end]])
+        at = end
+    }
+    out
+}
+
+pub fn transfer(mut account: Account, device: str, play: bool) needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    let _ = call(mut account, .Put, "/me/player", std.json.encode<TransferBody>(TransferBody { device_ids: [device.clone()], play }))?
+}
+
+fn row_track(row: RowReply) -> Option<TrackReply> {
+    if row.item is .Some(found) { return .Some(found.clone()) }
+    if row.track is .Some(found) { return .Some(found.clone()) }
+    row.episode.clone()
+}
+
+fn playlist_card(p: PlaylistReply) -> Card {
+    let owner = if p.owner is .Some(o) { o.display_name.clone() ?? "" } else { "" }
+    let count = if p.items is .Some(c) { c.total } else if p.tracks is .Some(c) { c.total } else { 0 }
+    Card { kind: .Playlist, id: p.id.clone(), title: p.name.clone(), cover: pick_image(p.images, 300), sub: owner, count }
+}
+
+/// Spotify leaves gaps for playlists it no longer shows.
+fn playlist_cards(page: PlaylistsReply) -> Vec<Card> {
+    let out: Vec<Card> = []
+    for entry in page.items { if entry is .Some(p) { out.push(playlist_card(p)) } }
+    out
+}
+
+fn artist_card(a: ArtistReply) -> Card { Card { kind: .Artist, id: a.id.clone() ?? "", title: a.name.clone(), cover: pick_image(a.images, 600) } }
+
+fn artist_cards(page: ArtistsReply) -> Vec<Card> {
+    let out: Vec<Card> = []
+    for entry in page.items { if entry is .Some(a) { out.push(artist_card(a)) } }
+    out
+}
+
+fn year_of(date: Option<str>) -> str {
+    let text = date ?? ""
+    if text.len() >= 4 { text[0..4].clone() } else { "" }
+}
+
+fn album_card(a: AlbumReply) -> Card {
+    Card {
+        kind: .Album, id: a.id.clone() ?? "", title: a.name.clone(), sub: names_of(a.artists.view_of()), cover: pick_image(a.images, 300), count: a.total_tracks
+        year: year_of(a.release_date), group: a.album_type.clone() ?? "", artist_id: if a.artists.len() > 0 { a.artists[0].id.clone() ?? "" } else { "" }
+    }
+}
+
+fn show_card(w: ShowReply) -> Card {
+    Card { kind: .Show, id: w.id.clone() ?? "", title: w.name.clone(), sub: w.publisher.clone() ?? "", cover: pick_image(w.images, 300), count: w.total_episodes, about: w.description.clone() ?? "" }
+}
+
+pub fn load_playback(mut account: Account) -> Playback needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    let reply = call(mut account, .Get, "/me/player?additional_types=track,episode", "")?
+    if reply.status == 204 || reply.body.len() == 0 { return Playback { track: .None } }
+    let p = read<PlaybackReply>(move reply)?
+    let (device, volume): (str, u64) = if p.device is .Some(d) { (d.name.clone(), d.volume_percent ?? 100) } else { ("", 100) }
+    Playback {
+        track: if p.item is .Some(t) { .Some(track_of(t)) } else { .None }
+        playing: p.is_playing, ms: p.progress_ms ?? 0, volume, shuffle: p.shuffle_state, device
+        repeat: if p.repeat_state == "track" { .One } else if p.repeat_state == "context" { .All } else { .Off }
+    }
+}
+
+pub fn load_queue(mut account: Account) -> Vec<Track> needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    [track_of(t) for t in read<QueueReply>(call(mut account, .Get, "/me/player/queue", "")?)?.queue]
+}
+
+// Playing
+
+/// Sends a player command to the active device or, when none is active, to the first there is.
+pub fn command(mut account: Account, method: http.Method, path: str, body: str) needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    try {
+        let _ = call(mut account, method, path, body)?
+    } catch {
+        ApiError.Status { code, reason } => {
+            if code != 404 { fail ApiError.Status { code, reason } }
+            let found = read<DevicesReply>(call(mut account, .Get, "/me/player/devices", "")?)?
+            for d in found.devices {
+                if d.id is .Some(id) {
+                    let mark = if path.contains("?") { "&" } else { "?" }
+                    let _ = call(mut account, method, "${path}${mark}device_id=${id}", body)?
+                    return
+                }
+            }
+            fail ApiError.Status { code, reason }
+        }
+        _ => ?
+    }
+}
+
+/// Starts playing on this computer. False when Spotify doesn't list it, or won't play there.
+pub fn play_here(mut account: Account, body: str) -> bool needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    // Spotify takes a moment to list a device that has just become active.
+    for wait in [300i64, 700, 0] {
+        for d in load_devices(mut account)? {
+            if d.name != HERE { continue }
+            return try {
+                let _ = call(mut account, .Put, "/me/player/play?device_id=${d.id}", body)?
+                true
+            } catch { ApiError.Status { .. } => false, _ => ? }
+        }
+        std.sys.Clock.sleep(std.time.millis(wait))
+    }
+    false
+}
+
+@derive(std.Json) struct PlayOffset { uri: str }
+@derive(std.Json) struct PlayContext { context_uri: str, offset: PlayOffset }
+@derive(std.Json) struct PlayAll { context_uri: str }
+
+/// The body that plays `uri` from `context`, or from a list of its own when there is none. With no
+/// `uri` all of `context` plays.
+pub fn play_body(context: str, uri: str, rest: Vec<str>) -> str {
+    if context.len() == 0 {
+        let uris: Vec<str> = [uri.clone()]
+        for r in rest { uris.push(r.clone()) }
+        return std.json.encode<UrisBody>(UrisBody { uris: move uris })
+    }
+    if uri.len() == 0 { return std.json.encode<PlayAll>(PlayAll { context_uri: context.clone() }) }
+    std.json.encode<PlayContext>(PlayContext { context_uri: context.clone(), offset: PlayOffset { uri: uri.clone() } })
+}
+
+/// What to tell the user, or nothing for failures the app handles.
+pub fn ApiError.message(e: ApiError) -> str {
+    match e {
+        .SignedOut => ""
+        .Offline => "Can't reach Spotify"
+        .Status { code, reason } => if code == 404 { "To play music, set up this computer in Settings" }
+            else if code == 403 && reason.contains("PREMIUM") { "Playing music needs Spotify Premium" }
+            else if code == 429 { "Spotify is busy. Try again in a moment" }
+            else { "Spotify couldn't do that" }
+        .Unreadable => "Spotify couldn't do that"
+    }
+}
+
+// Requests
+
+/// Sends a request, renewing the sign-in when it has run out or is about to.
+fn call(mut account: Account, method: http.Method, path: str, body: str) -> http.ClientResponse
+    needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError }
+{
+    if account.tokens is .Some(t) && t.expires - now_seconds() < 60 { account.renew()? }
+    let renewed = false
+    let waited: i64 = 0
+    loop {
+        let reply = request(account, method, path, body)?
+        if reply.status == 401 {
+            if renewed { fail ApiError.SignedOut }
+            // Spotify can end a sign-in's hour early.
+            account.renew()?
+            renewed = true
+            continue
+        }
+        if reply.status == 429 {
+            let seconds = std.num.max<i64>((number(reply.header("Retry-After") ?? "") ?? 1).to_i64(), 1)
+            waited += seconds
+            if waited <= LONGEST_WAIT {
+                std.sys.Clock.sleep(std.time.seconds(seconds))
+                continue
+            }
+        }
+        if !reply.is_ok() { fail ApiError.Status { code: reply.status, reason: std.text.from_utf8_lossy(reply.body.view_of()) } }
+        return reply
+    }
+}
+
+/// How many seconds to wait in all when Spotify says it is asked too often.
+const LONGEST_WAIT: i64 = 6
+
+fn request(account: Account, method: http.Method, path: str, body: str) -> http.ClientResponse needs { http.Client } fails { ApiError } {
+    let .Some(tokens) = account.tokens else { fail ApiError.SignedOut }
+    let access = tokens.access_token
+    let req = try { http.ClientRequest.new(method, "${API}${path}").with_bearer(access)? } catch { _ => fail ApiError.SignedOut }
+    if body.len() > 0 { req = (move req).with_json_body(body) }
+    // Spotify refuses a PUT or POST that doesn't say how long its body is.
+    else if !(method is .Get) { req = (move req).with_bytes_body([]) }
+    send(move req)?
+}
+
+fn send(move req: http.ClientRequest) -> http.ClientResponse needs { http.Client } fails { ApiError } {
+    let timed = (move req).with_timeout(http.ClientTimeout { connect_ms: 8000, headers_ms: 10_000, total_ms: 20_000 })
+    try { http.Client.execute(timed)? } catch { _ => fail ApiError.Offline }
+}
+
+fn read<T: std.Json>(move reply: http.ClientResponse) -> T fails { ApiError } {
+    try { reply.json<T>()? } catch { _ => fail ApiError.Unreadable }
+}
+
+fn names_of(artists: [ArtistReply]) -> str { std.text.join([a.name.clone() for a in artists], ", ") }
+
+fn track_of(t: TrackReply) -> Track {
+    let track = Track {
+        uri: t.uri.clone(), title: t.name.clone(), artist: names_of(t.artists.view_of()), album: "", cover: pick_image(t.images, 300), ms: t.duration_ms
+        artists: [Ref { id: a.id.clone() ?? "", name: a.name.clone() } for a in t.artists], explicit: t.explicit, about: t.description.clone() ?? "", added: t.release_date.clone() ?? ""
+    }
+    if t.resume_point is .Some(r) {
+        track.heard = r.resume_position_ms
+        track.finished = r.fully_played
+    }
+    if t.album is .Some(a) {
+        track.album = a.name.clone()
+        track.album_id = a.id.clone() ?? ""
+        track.year = year_of(a.release_date)
+        track.cover = pick_image(a.images, 300)
+    } else if t.show is .Some(w) {
+        track.artist = w.name.clone()
+        track.album_id = w.id.clone() ?? ""
+        if track.cover.len() == 0 { track.cover = pick_image(w.images, 300) }
+    }
+    track
+}
+
+/// The smallest image at least `side` wide, or the first when none says its size.
+fn pick_image(images: Option<Vec<ImageReply>>, side: u64) -> str {
+    let .Some(list) = images else { return "" }
+    let (best, width): (str, u64) = ("", 0)
+    for i in list {
+        let w = i.width ?? 0
+        // One too small gives way to any larger.
+        if best.len() == 0 || (w >= side && w < width) || (width < side && w > width) {
+            best = i.url.clone()
+            width = w
+        }
+    }
+    best
+}
+
+// Signing in
+
+/// Opens Spotify's sign-in page in the browser and waits for it to come back, for up to three
+/// minutes or until `stop`.
+pub fn sign_in(stop: std.sync.Channel<Job>) -> Tokens
+    needs { http.Client, std.sys.Clock, std.sys.Net, std.sys.Process, std.sys.Random } fails { ApiError }
+{
+    let verifier = random_text(64)?
+    let state = random_text(16)?
+    let listener = try { http.listen(REDIRECT_PORT)? } catch { _ => fail ApiError.Offline }
+    defer std.sys.Net.close_quiet(move listener)
+    try { std.sys.Net.set_nonblocking(listener, true)? } catch { _ => fail ApiError.Offline }
+    open_page(authorize_url(verifier, state))?
+
+    let deadline = now_seconds() + 180
+    while now_seconds() < deadline && !stop.is_closed() {
+        let link = try { std.sys.Net.accept(listener)? } catch {
+            _ => {
+                std.sys.Clock.sleep(std.time.millis(100))
+                continue
+            }
+        }
+        defer std.sys.Net.close_quiet(move link)
+        let request = std.bytes.Bytes.new()
+        try { let _ = std.sys.Net.recv(link, mut request)? } catch { _ => continue }
+        let code = callback_code(std.text.from_utf8_lossy(request.view_of()), state)
+        let said = if code is .Some(_) { "You're signed in. You can close this tab." } else { "That didn't work. Go back to Timbre and try again." }
+        let page = "<!doctype html><meta charset=utf-8><title>Timbre</title><body style='font:18px system-ui;display:grid;place-items:center;height:90vh'>${said}"
+        try { std.sys.Net.send(link, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: ${page.len()}\r\n\r\n${page}")? } catch { _ => {} }
+        if move code is .Some(c) {
+            let form = ""
+            add_query(mut form, "grant_type", "authorization_code")
+            add_query(mut form, "code", c)
+            add_query(mut form, "redirect_uri", REDIRECT)
+            add_query(mut form, "client_id", CLIENT_ID)
+            add_query(mut form, "code_verifier", verifier)
+            return get_tokens(form, "")?
+        }
+    }
+    fail ApiError.SignedOut
+}
+
+/// Shows `url` in the browser.
+pub fn open_page(url: str) needs { std.sys.Process } fails { ApiError } {
+    let open = std.sys.command("xdg-open")
+    open.args.push(url.clone())
+    try { let _ = std.sys.Process.run(open)? } catch { _ => fail ApiError.Offline }
+}
+
+/// Adds a field to a query or form. `std.url.push_query` leaves out the `&` between them.
+fn add_query(mut s: str, key: str, value: str) {
+    if s.len() > 0 && !s.ends_with("?") { s.push("&") }
+    std.url.push_query(mut s, key, value)
+}
+
+pub fn authorize_url(verifier: str, state: str) -> str {
+    let query = ""
+    add_query(mut query, "client_id", CLIENT_ID)
+    add_query(mut query, "response_type", "code")
+    add_query(mut query, "redirect_uri", REDIRECT)
+    add_query(mut query, "state", state)
+    add_query(mut query, "scope", SCOPES)
+    add_query(mut query, "code_challenge_method", "S256")
+    let digest = std.crypto.sha256(verifier)
+    add_query(mut query, "code_challenge", std.enc.base64_str(digest, .UrlNoPad))
+    "https://accounts.spotify.com/authorize?${query}"
+}
+
+/// The code in the browser's request to `/callback`, when it carries the `state` sent out.
+pub fn callback_code(request: str, state: str) -> Option<str> {
+    let prefix = "GET /callback?"
+    if !request.starts_with(prefix) { return .None }
+    let end = find(request, " HTTP/")?
+    let query = request[prefix.len()..end]
+    try {
+        if std.url.query_param(query, "state")? != state { return .None }
+        .Some(std.url.query_param(query, "code")?)
+    } catch { _ => .None }
+}
+
+fn refresh(token: str) -> Tokens needs { http.Client, std.sys.Clock } fails { ApiError } {
+    let form = ""
+    add_query(mut form, "grant_type", "refresh_token")
+    add_query(mut form, "refresh_token", token)
+    add_query(mut form, "client_id", CLIENT_ID)
+    get_tokens(form, token)?
+}
+
+/// `old` is kept when Spotify sends no new refresh token.
+fn get_tokens(form: str, old: str) -> Tokens needs { http.Client, std.sys.Clock } fails { ApiError } {
+    let req = try {
+        http.ClientRequest.post(TOKEN_URL).with_text_body(form).with_header("Content-Type", "application/x-www-form-urlencoded")?
+    } catch { _ => fail ApiError.Unreadable }
+    let reply = send(move req)?
+    if reply.status == 400 || reply.status == 401 { fail ApiError.SignedOut }
+    if !reply.is_ok() { fail ApiError.Status { code: reply.status, reason: "" } }
+    let t = read<TokenReply>(move reply)?
+    Tokens {
+        access_token: t.access_token.clone(), expires: now_seconds() + t.expires_in
+        refresh_token: if t.refresh_token.len() > 0 { t.refresh_token.clone() } else { old.clone() }
+    }
+}
+
+fn random_text(bytes: u64) -> str needs { std.sys.Random } fails { ApiError } {
+    let raw = try { std.sys.Random.bytes(bytes)? } catch { _ => fail ApiError.Unreadable }
+    std.enc.base64_str(raw.view_of(), .UrlNoPad)
+}
+
+fn now_seconds() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
+
+// The sign-in on disk, readable only by its owner
+
+/// Who is signed in, and the file that remembers it.
+pub struct Account { file: str, tokens: Option<Tokens> = .None }
+
+pub fn Account.load(mut a: Account) needs { std.sys.Fs } {
+    a.tokens = try { .Some(std.json.decode<Tokens>(std.sys.Fs.read_text(a.file)?)?) } catch { _ => .None }
+}
+
+/// Gets a new access token. Two workers share the sign-in and Spotify may take each refresh token
+/// only once, so one waits for the other and then uses what that one saved.
+fn Account.renew(mut a: Account) needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    let had = if a.tokens is .Some(t) { t.access_token.clone() } else { "" }
+    let fresh = try {
+        std.sys.Fs.with_lock("${a.file}.lock", .Exclusive) {
+            let saved = try { std.json.decode<Tokens>(std.sys.Fs.read_text(a.file)?)? } catch { _ => fail ApiError.SignedOut }
+            if saved.access_token != had && saved.expires - now_seconds() > 60 { saved } else {
+                let next = refresh(saved.refresh_token)?
+                a.keep(next.clone())
+                next
+            }
+        }?
+    } catch {
+        std.sys.IoError { .. } => fail ApiError.SignedOut
+        _ => ?
+    }
+    a.tokens = .Some(move fresh)
+}
+
+/// Forgets the sign-in.
+pub fn Account.clear(mut a: Account) needs { std.sys.Fs } {
+    a.tokens = .None
+    try { std.sys.Fs.remove(a.file)? } catch { std.sys.IoError { .. } => {} }
+}
+
+/// Uses `tokens` from now on. A failure to save only means signing in again next time.
+pub fn Account.keep(mut a: Account, move tokens: Tokens) needs { std.sys.Fs } {
+    let text = std.json.encode<Tokens>(tokens)
+    a.tokens = .Some(move tokens)
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(a.file) ?? ".")?
+        let fresh = "${a.file}.new"
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(fresh), .Truncate, OWNER_ONLY)?
+        {
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, text)?
+        }
+        std.sys.Fs.rename(fresh, a.file)?
+    } catch { std.sys.IoError { .. } => {} }
+}
+
+/// Mode 0600.
+const OWNER_ONLY: u32 = 384

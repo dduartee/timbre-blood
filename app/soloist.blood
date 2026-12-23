@@ -1,0 +1,504 @@
+/// Playing on this computer, with Soloist: Spotify's own player, which runs as a program of its own
+/// and takes commands over a local WebSocket. Timbre downloads it from Spotify, keeps it up to date,
+/// and starts and stops it. Soloist keeps the API key and the pairing itself.
+namespace timbre
+
+/// What this computer is called in Spotify's device lists.
+pub const HERE: str = "Timbre Blood"
+const SOLOIST_URL: str = "https://soloist-builds.spotifycdn.com/soloist_release_x86_64.tar.gz"
+pub const SOLOIST_KEYS: str = "https://developer.spotify.com/dashboard/soloist"
+const MAX_ARCHIVE: u64 = 83_886_080
+const MAX_UNPACKED: u64 = 167_772_160
+/// A build stops working this many seconds after it was made: 90 days.
+const LIFETIME: i64 = 7_776_000
+/// A newer build is fetched once this one has less than 14 days left.
+const RENEW: i64 = 1_209_600
+/// Soloist's exit code when its build is too old.
+const TOO_OLD: u8 = 10
+/// Mode 0700.
+const OWNER_RUNS: u32 = 448
+const MILLI: u64 = 1_000_000
+
+pub enum SoundError { Download, Archive, Disk, Program }
+
+fn SoundError.message(e: SoundError) -> str {
+    match e {
+        .Download => "Couldn't download Soloist. Check your connection and try again."
+        .Archive => "Spotify's download couldn't be opened. Try again later."
+        .Disk => "Couldn't save Soloist on this computer."
+        .Program => "Soloist couldn't start on this computer."
+    }
+}
+
+/// Why a run of Soloist ended.
+enum Ending { Asked(Job), Closed, Died(std.sys.Exit) }
+
+/// Runs Soloist when asked to, until `jobs` closes. Everything it needs is kept in `dir`.
+pub fn sound_worker(dir: str, jobs: std.sync.Channel<Job>, events: std.sync.Channel<Event>)
+    needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.TlsRoots }
+{
+    let next: Option<Job> = .None
+    loop {
+        let job = if std.Option.take(mut next) is .Some(waiting) { waiting.clone() } else { try { jobs.recv()? } catch { _ => return } }
+        try {
+            match move job {
+                .StartSound => {
+                    tell_build(dir, events)
+                    if !has(key_file(dir)) || !has(program(dir)) { tell(events, Speaker { phase: .NeedsKey }) }
+                    else if has("${dir}/off") { tell(events, Speaker { phase: .Off }) }
+                    else { next = run(dir, jobs, events)? }
+                }
+                .SetUpSound(key) => {
+                    make_private(dir)?
+                    discard("${dir}/off")
+                    if !has(program(dir)) { install(dir, jobs, events)? }
+                    if key.len() > 0 { save_key(dir, key)? }
+                    next = if has(key_file(dir)) { run(dir, jobs, events)? } else { .None }
+                    if !has(key_file(dir)) { tell(events, Speaker { phase: .NeedsKey }) }
+                }
+                .UpdateSound => {
+                    let off = has("${dir}/off")
+                    install(dir, jobs, events)?
+                    if off { tell(events, Speaker { phase: .Off }) } else { next = run(dir, jobs, events)? }
+                }
+                .StopSound => {
+                    write_private("${dir}/off", "")?
+                    tell(events, Speaker { phase: .Off })
+                }
+                .PairAgain => {
+                    forget_pairing(dir)?
+                    next = run(dir, jobs, events)?
+                }
+                _ => {}
+            }
+        } catch { e => if !jobs.is_closed() { tell(events, Speaker { phase: .Failed, detail: e.message() }) } }
+    }
+}
+
+fn tell(events: std.sync.Channel<Event>, move speaker: Speaker) { let _ = events.send(.Say(.GotSpeaker(move speaker))) }
+
+/// Tells the app which Soloist is installed, if one is.
+fn tell_build(dir: str, events: std.sync.Channel<Event>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if !has(program(dir)) { return }
+    let (version, made) = try { about_build(program(dir))? } catch { _ => return }
+    let left = std.num.max<i64>(made + LIFETIME - now_seconds(), 0)
+    let _ = events.send(.Say(.GotBuild(Build { version, days: (left / 86_400).to_u64() })))
+}
+
+fn program(dir: str) -> str { "${dir}/soloist" }
+fn data(dir: str) -> str { "${dir}/data" }
+fn key_file(dir: str) -> str { "${data(dir)}/credentials/api_key" }
+
+// Installing
+
+/// Downloads the newest Soloist and puts it in place once it has shown that it runs.
+fn install(dir: str, jobs: std.sync.Channel<Job>, events: std.sync.Channel<Event>)
+    needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process } fails { SoundError }
+{
+    let archive = fetch_soloist(jobs, events)?
+    let fresh = "${program(dir)}.new"
+    write_mode(fresh, unpack_soloist(archive.view_of())?.view_of(), OWNER_RUNS)?
+    if about_build(fresh)?.1 + LIFETIME <= now_seconds() { fail SoundError.Download }
+    try { std.sys.Fs.rename(fresh, program(dir))? } catch { _ => fail SoundError.Disk }
+    tell_build(dir, events)
+}
+
+fn fetch_soloist(jobs: std.sync.Channel<Job>, events: std.sync.Channel<Event>) -> Vec<u8>
+    needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { SoundError }
+{
+    tell(events, Speaker { phase: .Downloading })
+    let out: Vec<u8> = []
+    try {
+        let req = http.ClientRequest.get(SOLOIST_URL).with_timeout(http.ClientTimeout { connect_ms: 8000, headers_ms: 15_000, total_ms: 600_000 })
+        let reply = http.HttpStream.open(req, http.StreamConfig { max_body_bytes: .Some(MAX_ARCHIVE) })?
+        defer reply.close()
+        if !reply.is_ok() { fail SoundError.Download }
+        let size: u64 = std.text.parse_u64(reply.header("content-length") ?? "") ?? 0
+        let percent: u64 = 0
+        while reply.next_chunk()? is .Some(chunk) {
+            if jobs.is_closed() { fail SoundError.Download }
+            out.push_bytes(chunk.view_of())
+            let so_far = if size > 0 { out.len() * 100 / size } else { 0 }
+            if so_far > percent {
+                percent = so_far
+                tell(events, Speaker { phase: .Downloading, percent })
+            }
+        }
+    } catch { _ => fail SoundError.Download }
+    out
+}
+
+/// The program inside Spotify's `.tar.gz`. Nothing else in it is used, so no name in the archive
+/// can choose where a file goes.
+pub fn unpack_soloist(archive: [u8]) -> Vec<u8> fails { SoundError } {
+    try {
+        let files = std.compress.gzip.decompress(archive, MAX_UNPACKED)?
+        let r = tar.Reader.with_options(tar.Options.extract())
+        r.push(files.view_of())
+        r.finish()
+        let out: Vec<u8> = []
+        let wanted = false
+        loop {
+            match r.next()? {
+                .Entry { header } => wanted = header.kind is .Regular && (header.path == "soloist" || header.path.ends_with("/soloist"))
+                .Data { at, len } => if wanted { out.push_bytes(r.buffer()[at..at + len]) }
+                .EntryEnd => if wanted { return out }
+                .End | .NeedMore => fail SoundError.Archive
+            }
+        }
+    } catch { _ => fail SoundError.Archive }
+}
+
+/// The version of the Soloist at `path`, and when it was built, in seconds since 1970.
+fn about_build(path: str) -> (str, i64) needs { std.sys.Process } fails { SoundError } {
+    let ask = std.sys.command(path)
+    ask.args.push("--version")
+    ask.timeout_ns = 10 * SECOND
+    let said = try { std.sys.Process.run(ask)? } catch { _ => fail SoundError.Program }
+    let words = std.text.split(said.stdout, " ")
+    (if words.len() > 1 { words[1].clone() } else { "" }, built_at(said.stdout) ?? fail SoundError.Program)
+}
+
+/// Reads `soloist 2.1.1.2 build 1797854471 (20261221) …`.
+pub fn built_at(version: str) -> Option<i64> {
+    let words = std.text.split(version, " ")
+    for i in 1..words.len() { if words[i - 1] == "build" { return .Some((std.text.parse_u64(words[i]) ?? return .None).to_i64()) } }
+    .None
+}
+
+/// Hands `key` to Soloist on its input, so that no list of running programs shows it.
+fn save_key(dir: str, key: str) needs { std.sys.Fs, std.sys.Process } fails { SoundError } {
+    make_private(data(dir))?
+    let setup = std.sys.command(program(dir))
+    for arg in ["setup-api-key", "--data-dir", data(dir)] { setup.args.push(arg.clone()) }
+    try {
+        let child = std.sys.spawn_io(setup, std.sys.SpawnOptions { stdout: .Null, stderr: .Null, ..std.sys.SpawnOptions.piped() })?
+        try { child.write_all("${key}\n")? } catch { std.sys.IoError { .. } => {} }
+        child.close_stdin()
+        let ended = try { child.wait_within(10 * SECOND)? } catch { std.sys.IoError { .. } => .None }
+        child.abort()
+        if !(ended is .Some(std.sys.Exit.Code { code: 0 })) { fail SoundError.Program }
+    } catch { _ => fail SoundError.Program }
+}
+
+/// Clears all Soloist remembers but the API key, which only opens with its `.device_id`.
+fn forget_pairing(dir: str) needs { std.sys.Fs } fails { SoundError } {
+    let old = "${dir}/old"
+    try {
+        std.sys.Fs.remove_tree(old)?
+        std.sys.Fs.rename(data(dir), old)?
+        make_private("${data(dir)}/credentials")?
+        for name in [".device_id", "credentials/api_key"] { std.sys.Fs.rename("${old}/${name}", "${data(dir)}/${name}")? }
+        std.sys.Fs.remove_tree(old)?
+    } catch { _ => fail SoundError.Disk }
+}
+
+// Running
+
+/// Keeps Soloist running until something other than playing is asked for, and returns that.
+fn run(dir: str, jobs: std.sync.Channel<Job>, events: std.sync.Channel<Event>) -> Option<Job>
+    needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.TlsRoots } fails { SoundError }
+{
+    let left = about_build(program(dir))?.1 + LIFETIME - now_seconds()
+    if left < RENEW {
+        // The old one still does until its last day.
+        try { install(dir, jobs, events)? } catch { e => if left <= 0 { fail e } }
+    }
+    let failures: u64 = 0
+    while !jobs.is_closed() {
+        tell(events, Speaker { phase: .Starting })
+        let began = std.sys.Clock.now()
+        match run_once(dir, jobs, events)? {
+            .Asked(job) => return .Some(job.clone())
+            .Closed => return .None
+            .Died(exit) => if exit is .Code { code } && code == TOO_OLD { install(dir, jobs, events)? }
+        }
+        failures = if std.sys.Clock.now() - began > 60 * SECOND { 1 } else { failures + 1 }
+        if failures > 3 {
+            tell(events, Speaker { phase: .Failed, detail: "Soloist keeps stopping. Check your API key." })
+            return .None
+        }
+        std.sys.Clock.sleep(std.time.millis(500 * failures.to_i64()))
+    }
+    .None
+}
+
+fn run_once(dir: str, jobs: std.sync.Channel<Job>, events: std.sync.Channel<Event>) -> Ending
+    needs { http.HostLookup, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.TlsRoots } fails { SoundError }
+{
+    let port_file = "${data(dir)}/ws.port"
+    discard(port_file)
+    make_private("${dir}/cache")?
+    // `setpriv` has Linux stop Soloist should Timbre crash.
+    let cmd = std.sys.command("setpriv")
+    for arg in [
+        "--pdeathsig", "TERM", program(dir), "--device-name", HERE, "--data-dir", data(dir), "--cache-dir", "${dir}/cache", "--cache-size",
+        "512", "--ws", "127.0.0.1:0"
+    ] { cmd.args.push(arg.clone()) }
+    let log: std.sys.Stream = .File { path: "${dir}/soloist.log" }
+    let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: log.clone(), stderr: log, ..std.sys.SpawnOptions.piped() })? } catch { _ => fail SoundError.Program }
+    let ending = attend(mut child, port_file, jobs, events)
+    stop(move child)
+    ending
+}
+
+/// Asks Soloist to stop, and makes it after three seconds.
+fn stop(move child: std.sys.IoChild) needs { std.sys.Process } {
+    let kill = std.sys.command("kill")
+    kill.args.push("${child.pid()}")
+    try {
+        if child.try_wait()? is .None {
+            let _ = std.sys.Process.run(kill)?
+            let _ = child.wait_within(3 * SECOND)?
+        }
+    } catch { _ => {} }
+    child.abort()
+}
+
+/// Passes jobs to a running Soloist, and what it says back to the app.
+fn attend(mut child: std.sys.IoChild, port_file: str, jobs: std.sync.Channel<Job>, events: std.sync.Channel<Event>) -> Ending
+    needs { http.HostLookup, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots }
+{
+    let give_up = std.sys.Clock.now() + 15 * SECOND
+    let port: u64 = 0
+    while port == 0 {
+        if jobs.is_closed() { return .Closed }
+        if gone(mut child) is .Some(exit) { return .Died(exit) }
+        if std.sys.Clock.now() > give_up { return .Died(.Unknown) }
+        std.sys.Clock.sleep(std.time.millis(50))
+        port = std.text.parse_u64((try { std.sys.Fs.read_text(port_file)? } catch { _ => "" }).trim()) ?? 0
+    }
+    let config = http.WsDialConfig { allow_insecure: true, allow_private_ips: true, connect_timeout_ms: 5000 }
+    let link = try { http.WsConn.connect("ws://127.0.0.1:${port}/", [], .None, config)? } catch { _ => return .Died(.Unknown) }
+    let ending = converse(mut link, mut child, jobs, events)
+    link.abort()
+    ending
+}
+
+fn converse(mut link: http.WsConn, mut child: std.sys.IoChild, jobs: std.sync.Channel<Job>, events: std.sync.Channel<Event>) -> Ending
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random }
+{
+    let heard = Heard {}
+    // Commands wait here while this computer becomes the active device, but not past `patience`.
+    let held: Vec<str> = []
+    let patience: u64 = 0
+    // Until Soloist is signed in it answers anything else with an error. The rest is asked then.
+    let send: Vec<str> = [plain("get_auth_state")]
+    loop {
+        if gone(mut child) is .Some(exit) { return .Died(exit) }
+        loop {
+            match jobs.try_recv() {
+                .Ok(job) => match job {
+                    .StartSound => {}
+                    .Queue => { if heard.paired { send.push(QUEUE_ASK.clone()) } }
+                    .SetUpSound(_) | .UpdateSound | .StopSound | .PairAgain => return .Asked(job.clone())
+                    _ => {
+                        if !heard.active && held.len() == 0 {
+                            send.push(plain("activate"))
+                            patience = std.sys.Clock.now() + 3 * SECOND / 2
+                        }
+                        for text in orders(job) { if heard.active { send.push(text.clone()) } else { held.push(text.clone()) } }
+                    }
+                }
+                .Err(why) => {
+                    if why is .Closed { return .Closed }
+                    break
+                }
+            }
+        }
+        if heard.active || std.sys.Clock.now() > patience { for text in std.mem.take(mut held) { send.push(text.clone()) } }
+        try {
+            for text in std.mem.take(mut send) { link.send_text(text, std.sys.Clock.now() + 2 * SECOND)? }
+            let .Some(event) = link.next_event(std.sys.Clock.now() + 40 * MILLI)? else { return .Died(.Unknown) }
+            if event is .Message(said) { if said is .Text(text) {
+                let known = heard.paired
+                for msg in heard.take(text, std.sys.Clock.wall().ns / 1_000_000) { let _ = events.send(.Say(msg.clone())) }
+                if heard.paired && !known { for ask in [plain("get_state"), QUEUE_ASK] { send.push(ask.clone()) } }
+            } }
+        } catch {
+            http.WsConnError.Transport(http.FetchError.Timeout {}) => {}
+            _ => return .Died(.Unknown)
+        }
+    }
+}
+
+fn gone(mut child: std.sys.IoChild) -> Option<std.sys.Exit> { try { child.try_wait()? } catch { _ => .Some(.Unknown) } }
+
+// What Soloist is told
+
+const QUEUE_ASK: str = r#"{"type":"command","command":"get_queue","limit":50}"#
+
+fn plain(command: str) -> str { "{\"type\":\"command\",\"command\":\"${command}\"}" }
+fn with(command: str, field: str, value: str) -> str { "{\"type\":\"command\",\"command\":\"${command}\",\"${field}\":${value}}" }
+
+/// The commands that do `job`, as Soloist reads them.
+pub fn orders(job: Job) -> Vec<str> {
+    match job {
+        .PlayHere(uri) => [with("play", "uri", std.json.encode<str>(uri))]
+        .Resume(on) => [plain(if on { "play" } else { "pause" })]
+        .Skip { forward } => [plain(if forward { "skip_next" } else { "skip_prev" })]
+        .Seek(ms) => [with("seek", "position_ms", "${ms}")]
+        .Volume(percent) => [with("set_volume", "volume", "${percent}")]
+        .Shuffle(on) => [with("set_shuffle", "enabled", "${on}")]
+        // Repeating the song and repeating the list are two switches.
+        .Repeat(mode) => match mode {
+            .Off => [with("set_repeat_track", "enabled", "false"), with("set_repeat_context", "enabled", "false")]
+            .All => [with("set_repeat_track", "enabled", "false"), with("set_repeat_context", "enabled", "true")]
+            .One => [with("set_repeat_context", "enabled", "false"), with("set_repeat_track", "enabled", "true")]
+        }
+        .Enqueue(uri) => [with("add_to_queue", "uri", std.json.encode<str>(uri))]
+        _ => []
+    }
+}
+
+// What Soloist says
+
+/// All that Soloist has said so far, put together: each message carries only what changed.
+pub struct Heard {
+    paired: bool = false
+    active: bool = false
+    now: Playback = Playback { track: .None }
+    /// When the song was at `now.ms`, in milliseconds since 1970.
+    at: i64 = 0
+}
+
+/// Takes in one message, and returns what the app should know. `wall` is the time now, in
+/// milliseconds since 1970.
+pub fn Heard.take(mut h: Heard, text: str, wall: i64) -> Vec<Msg> {
+    let m = try { std.json.Value.parse(text)? } catch { _ => return [] }
+    let was = (h.paired, h.active)
+    match text_at(m, ["type"]) {
+        "auth_state" => {
+            h.paired = flag_at(m, ["logged_in"]) ?? false
+            h.active = flag_at(m, ["is_active"]) ?? false
+            return [.GotSpeaker(h.speaker())]
+        }
+        "queue_changed" => {
+            let out: Vec<Track> = []
+            for entry in items_at(m, ["upcoming"]) { if track_at(entry, ["item"]) is .Some(t) { out.push(t.clone()) } }
+            return if h.active { [.GotQueue(move out)] } else { [] }
+        }
+        "error" => return [.Failed(text_at(m, ["message"]))]
+        "command_result" => return if (flag_at(m, ["ok"]) ?? true) && (flag_at(m, ["success"]) ?? true) { [] } else { [.Failed("Spotify couldn't do that")] }
+        "playback_state" | "track_changed" | "playback_changed" | "volume_changed" | "device_changed" | "options_changed" | "position_sync" => {}
+        _ => return []
+    }
+    if flag_at(m, ["is_active"]) is .Some(on) { h.active = on }
+    if dig(m, ["audio_quality"]) is .Some(quality) { h.now.quality = quality_name(text_at(quality, ["tier"]), number_at(quality, ["source_bit_depth"]) ?? 0) }
+    let status = text_at(m, ["status"])
+    if status.len() > 0 {
+        // Without a new position, the song stands where it had got to.
+        h.now.ms = h.position(wall)
+        h.at = wall
+        h.now.playing = status == "playing"
+    }
+    if track_at(m, ["item"]) is .Some(t) {
+        if !(h.now.track is .Some(old) && old.uri == t.uri) {
+            h.now.ms = 0
+            h.at = wall
+        }
+        h.now.track = .Some(t.clone())
+    }
+    // Some messages carry the position and the options inside, and some are nothing else.
+    let place = dig(m, ["position"]) ?? m.clone()
+    if number_at(place, ["position_ms"]) is .Some(ms) {
+        h.now.ms = ms
+        h.at = (number_at(place, ["timestamp_ms"]) ?? wall.to_u64()).to_i64()
+    }
+    if number_at(m, ["volume"]) is .Some(percent) { h.now.volume = std.num.min<u64>(percent, 100) }
+    let options = dig(m, ["options"]) ?? m.clone()
+    h.now.shuffle = flag_at(options, ["shuffle"]) ?? h.now.shuffle
+    let mode = text_at(options, ["repeat"])
+    if mode.len() > 0 { h.now.repeat = match mode { "track" => .One, "context" => .All, _ => .Off } }
+    h.now.device = if h.active { HERE } else { "" }
+
+    let out: Vec<Msg> = []
+    if was != (h.paired, h.active) { out.push(.GotSpeaker(h.speaker())) }
+    if h.active { out.push(.GotLocal(Playback { ms: h.position(wall), ..h.now.clone() })) }
+    out
+}
+
+fn quality_name(tier: str, bits: u64) -> str {
+    match std.text.lower(tier) {
+        "lossless" => if bits > 0 { "Lossless ${bits}-bit" } else { "Lossless" }
+        "very_high" | "veryhigh" => "Very high"
+        "high" => "High"
+        "normal" | "low" => "Normal"
+        _ => ""
+    }
+}
+
+fn Heard.speaker(h: Heard) -> Speaker { Speaker { phase: if h.paired { .Ready } else { .Pairing }, active: h.paired && h.active } }
+
+fn Heard.position(h: Heard, wall: i64) -> u64 {
+    if h.now.playing && h.at > 0 && wall > h.at { h.now.ms + (wall - h.at).to_u64() } else { h.now.ms }
+}
+
+/// The song or episode at `path`.
+fn track_at(c: std.json.Value, path: [str]) -> Option<Track> {
+    let item = dig(c, path)?
+    let uri = text_at(item, ["uri"])
+    if uri.len() == 0 { return .None }
+    let about = dig(item, ["decorations"])?
+    let artists: Vec<Ref> = [Ref { id: id_in(text_at(c, ["entity", "uri"])), name: text_at(c, ["entity", "decorations", "identity", "name"]) } for c in items_at(about, ["creators"])]
+    let names: Vec<str> = [a.name.clone() for a in artists]
+    let art = ""
+    for image in items_at(about, ["visual_identity", "cover"]) {
+        if art.len() == 0 || text_at(image, ["size"]) == "default" { art = text_at(image, ["url"]) }
+    }
+    let album = text_at(about, ["parent", "entity", "decorations", "identity", "name"])
+    .Some(Track {
+        uri, title: text_at(about, ["identity", "name"]), cover: art, ms: number_at(about, ["playback", "duration_ms"]) ?? 0
+        // An episode has a show in place of artists.
+        artist: if names.len() > 0 { std.text.join(names, ", ") } else { album.clone() }, album
+        artists: move artists, album_id: id_in(text_at(about, ["parent", "entity", "uri"]))
+    })
+}
+
+/// The last part of a URI, such as `a` in `spotify:album:a`.
+fn id_in(uri: str) -> str {
+    let parts = std.text.split(uri, ":")
+    if parts.len() == 3 { parts[2].clone() } else { "" }
+}
+
+/// The value at `path`, or nothing when a step is missing or null.
+fn dig(c: std.json.Value, path: [str]) -> Option<std.json.Value> {
+    if c.is_null() { return .None }
+    if path.len == 0 { return .Some(c.clone()) }
+    try { dig(c.get(path[0])?, path[1..path.len]) } catch { _ => .None }
+}
+
+fn text_at(c: std.json.Value, path: [str]) -> str { if dig(c, path) is .Some(found) { found.as_str() ?? "" } else { "" } }
+fn flag_at(c: std.json.Value, path: [str]) -> Option<bool> { if dig(c, path) is .Some(found) { found.as_bool() } else { .None } }
+fn number_at(c: std.json.Value, path: [str]) -> Option<u64> { if dig(c, path) is .Some(found) { found.as_u64() } else { .None } }
+fn items_at(c: std.json.Value, path: [str]) -> Vec<std.json.Value> {
+    let .Some(list) = dig(c, path) else { return [] }
+    if !list.is_array() { return [] }
+    let out: Vec<std.json.Value> = []
+    for i in 0..list.len() { if dig(list.at(i) ?? .Null, []) is .Some(item) { out.push(item.clone()) } }
+    out
+}
+
+// Files
+
+fn has(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.exists(path)? } catch { _ => false } }
+fn discard(path: str) needs { std.sys.Fs } { try { std.sys.Fs.remove(path)? } catch { _ => {} } }
+
+/// Makes the folder `path`, for its owner only.
+fn make_private(path: str) needs { std.sys.Fs } fails { SoundError } {
+    if has(path) { return }
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+        std.sys.Fs.create_dir_mode(path, OWNER_RUNS)?
+    } catch { _ => fail SoundError.Disk }
+}
+
+fn write_private(path: str, text: str) needs { std.sys.Fs } fails { SoundError } { write_mode(path, text, OWNER_ONLY)? }
+
+fn write_mode(path: str, bytes: [u8], mode: u32) needs { std.sys.Fs } fails { SoundError } {
+    try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, mode)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, bytes)?
+    } catch { _ => fail SoundError.Disk }
+}

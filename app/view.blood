@@ -1,0 +1,471 @@
+/// The window: the sidebar, the page with its top bar, the queue, and the player under them.
+namespace timbre
+
+const SIDEBAR: f32 = 235.0
+const QUEUE: f32 = 316.0
+/// The most the song in the player takes.
+const SONG: f32 = 380.0
+/// A page's left and right margins.
+const INSET: f32 = 28.0
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let p = s.theme
+    v.stack("window", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(p.bg) }) }) { mut v =>
+        shortcuts(s, mut v)
+        v.col("app", ui.Box { h: .Fill }) { mut v =>
+            v.row("top", ui.Box { h: .Fill }) { mut v =>
+                sidebar(s, mut v)
+                rule_down(s, mut v, "edge")
+                v.stack("content", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                    page(s, mut v)
+                    chrome(s, mut v)
+                }
+                v.on_input { move e => right_click(e, .Page) }
+                queue(s, mut v)
+            }
+            rule(s, mut v, "line")
+            player(s, mut v)
+        }
+        carried(s, mut v)
+        if s.menu is .Some(menu) { popup(s, menu, mut v) }
+        toast(s, mut v)
+    }
+}
+
+/// How wide a page's content is.
+fn State.inner(s: State) -> f32 { s.w - SIDEBAR - 1.0 - 2.0 * INSET - (if s.show_queue { QUEUE } else { 0.0 }) }
+
+/// Whether a page has room for a column beside its songs.
+fn State.has_side(s: State) -> bool { !s.show_queue && s.inner() >= 700.0 }
+
+/// How many cards a page of them has in a row.
+fn State.columns(s: State) -> u64 { if s.show_queue { 4 } else { 5 } }
+
+fn shortcuts(s: State, mut v: ui.View<Msg>) {
+    let none = ui.Mods {}
+    let ctrl = ui.Mods { cmd: true }
+    let both = ui.Mods { cmd: true, shift: true }
+    let alt = ui.Mods { opt: true }
+    v.key(.Escape, none, .Escape)
+    for (letter, msg) in [
+        ("k", Msg.FocusSearch), ("f", .Find(true)), ("p", .TogglePlay), ("n", .Skip { forward: true }), ("m", .ToggleMute),
+        (",", .Go(.Settings)), ("q", .Quit)
+    ] { v.key(.Char { ch: letter.byte(0).to_u32() }, ctrl, msg.clone()) }
+    // With Shift held, a letter may come as either of its cases.
+    for (letter, msg) in [("p", Msg.Pause), ("P", .Pause), ("n", .Skip { forward: false }), ("N", .Skip { forward: false })] { v.key(.Char { ch: letter.byte(0).to_u32() }, both, msg.clone()) }
+    v.key(.Left, alt, .Back)
+    v.key(.Right, alt, .Forward)
+    // In a text field these edit the text.
+    if s.typing { return }
+    v.key(.Left, ctrl, .Skip { forward: false })
+    v.key(.Right, ctrl, .Skip { forward: true })
+    v.key(.Up, ctrl, .VolumeBy(5))
+    v.key(.Down, ctrl, .VolumeBy(0 - 5))
+    v.key(.Space, none, .TogglePlay)
+    v.key(.Left, none, .SeekBy(0 - 5000))
+    v.key(.Right, none, .SeekBy(5000))
+    for (letter, msg) in [
+        ("/", Msg.FocusSearch), ("l", .ShowSong { lyrics: true }), ("q", .ToggleQueue), ("s", .ToggleShuffle), ("r", .CycleRepeat),
+        ("m", .ToggleMute)
+    ] { v.key(.Char { ch: letter.byte(0).to_u32() }, none, msg.clone()) }
+}
+
+// Sidebar
+
+fn sidebar(s: State, mut v: ui.View<Msg>) {
+    let p = s.theme
+    v.col("sidebar", ui.Box { w: .Fixed(SIDEBAR), h: .Fill, pad: ui.Insets { left: 12.0, top: 16.0, right: 12.0, bottom: 14.0 }, style: v.style(ui.Style { bg: .Some(p.bg) }) }) { mut v =>
+        v.row("brand", ui.Box { h: .Fixed(32.0), gap: 9.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+            icon(s, mut v, "logo", "timbre", .Accent, 24.0)
+            v.text("name", "Timbre", v.style(s.strong(19.0)))
+        }
+        v.spacer("gap", .Fill, .Fixed(14.0))
+        nav_row(s, mut v, "My Library", "library", 19.0, SEMIBOLD, s.place is .Library, "", .None, .Go(.Library))
+        v.scroll("sections", ui.Box { h: .Fill }) { mut v =>
+            let sections = s.prefs.sections.view_of()
+            let keys: Vec<str> = [n.title() for n in sections]
+            let heights: Vec<f32> = [s.section_height(n) for n in sections]
+            reorder(s, mut v, .Section, keys.view_of(), heights.view_of(), 2.0, 6.0) { mut v, i => section(s, mut v, i, sections[i]) }
+        }
+    }
+}
+
+/// Whether the page on screen is one that `n` leads to.
+fn State.under(s: State, n: Section) -> bool {
+    match s.place {
+        .Shelf(kind) => match n { .Albums => kind is .Album, .Podcasts => kind is .Show, .Artists => kind is .Artist, .Folders => kind is .Folder, _ => false }
+        .Open(card) => match n { .Liked => card.kind is .Liked, .Saves => card.kind is .Episodes, .Folders => card.kind is .Folder, .Podcasts => card.kind is .Show, _ => false }
+        .Episode(_) => n is .Podcasts
+        _ => false
+    }
+}
+
+/// A part of the sidebar, which opens in place or leads to a page. It can be dragged to another place.
+fn section(s: State, mut v: ui.View<Msg>, i: u64, n: Section) {
+    let p = s.theme
+    let title = n.title()
+    let (glyph, msg) = match n {
+        .Pins => ("pin-tilt", Msg.TogglePins), .Playlists => ("playlist", Msg.TogglePlaylists)
+        .Liked => ("heart", Msg.Go(.Open(liked_card()))), .Saves => ("bookmark", Msg.Go(.Open(Card { kind: .Episodes, id: "", title: "Saves" })))
+        .Albums => ("albums", Msg.Go(.Shelf(.Album))), .Folders => ("folder", Msg.Go(.Shelf(.Folder)))
+        .Podcasts => ("podcasts", Msg.Go(.Shelf(.Show))), .Artists => ("artists", Msg.Go(.Shelf(.Artist)))
+    }
+    let open = match n { .Pins => s.prefs.pins_open, .Playlists => s.prefs.playlists_open, _ => false }
+    let folds = n is .Pins | .Playlists
+    // A playlist held over the pins lands there.
+    let onto = n is .Pins && s.drag is .Some(d) && d.of is .Playlist && d.to == 1
+    v.col(title, ui.Box { gap: 2.0, style: v.style(ui.Style { radius: s.theme.round, bg: .Some(if onto { p.accent.with_alpha(0.16) } else { ui.Color.clear() }) }) }) { mut v =>
+        v.row("head", ui.Box {}) { mut v =>
+            nav_row(
+                s, mut v, title, glyph, 18.0, REGULAR, s.under(n), if !folds { "" } else if open { "chevron-down" } else { "chevron-right" },
+                .Some(i), msg.clone()
+            )
+        }
+        v.on_input { move e => right_click(e, .Section(n)) }
+        if open {
+            let cards = if n is .Pins { s.prefs.pins.clone() } else { s.side_playlists() }
+            nav_cards(s, mut v, cards.view_of(), if n is .Pins { "No pins yet" } else { "No playlists yet" }, n is .Playlists)
+        }
+    }
+}
+
+/// A line of the sidebar. One with a `place` can be dragged to another.
+fn nav_row(s: State, mut v: ui.View<Msg>, label: str, glyph: str, size: f32, face: u8, on: bool, end: str, place: Option<u64>, move msg: Msg) {
+    let p = s.theme
+    let style = v.style(ui.Style { radius: s.theme.round, bg: .Some(if on { p.hover } else { ui.Color.clear() }), hover_bg: .Some(s.hover()) })
+    v.row(label, ui.Box { h: .Fixed(36.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style }) { mut v =>
+        if place is .Some(i) { drag_or_click(s, mut v, .Section, i, move msg) } else { v.on_click(move msg) }
+        hot_icon(s, mut v, glyph, if on { .Accent } else { .Secondary }, size)
+        let ink = ui.Style { hover_color: .Some(p.text), inherit_hover: true, ..type(if size > 18.0 { 14.0 } else { 13.5 }, face, if on { p.text } else { p.secondary }) }
+        line(mut v, "label", label, ink)
+        if end.len() > 0 { icon(s, mut v, "end", end, .Secondary, 14.0) }
+    }
+}
+
+/// The rows under an open section. A playlist can be dragged from them onto the pins.
+fn nav_cards(s: State, mut v: ui.View<Msg>, cards: [Card], empty: str, lists: bool) {
+    let p = s.theme
+    v.col("rows", ui.Box { gap: 1.0, pad: ui.Insets { bottom: 6.0 } }) { mut v =>
+        if cards.len == 0 {
+            v.row("empty", ui.Box { h: .Fixed(30.0), align: .Center, pad: ui.Insets { left: 28.0 } }) { mut v => v.text("text", empty, v.style(type(12.0, REGULAR, p.muted))) }
+        }
+        for i in 0..cards.len {
+            let c = cards[i]
+            let on = if s.place is .Open(open) { open.same(c) } else { false }
+            let moving = lists && s.drag is .Some(d) && d.of is .Playlist && d.from == i
+            let style = v.style(ui.Style { radius: 6.0, fade_enter: true, bg: .Some(if on { p.hover } else { ui.Color.clear() }), hover_bg: .Some(s.hover()), opacity: if moving { 0.35 } else { 1.0 } })
+            v.row_ix(i, ui.Box {}) { mut v =>
+                v.row("open", ui.Box { h: .Fixed(30.0), gap: 9.0, align: .Center, pad: ui.Insets { left: 26.0, right: 8.0 }, style }) { mut v =>
+                    let open = Msg.Go(.Open(c.clone()))
+                    if lists { drag_or_click(s, mut v, .Playlist, i, move open) } else { v.on_click(move open) }
+                    hot_icon(s, mut v, c.kind.glyph(), if on { .Accent } else { .Secondary }, 14.0)
+                    line(mut v, "name", c.title, ui.Style { hover_color: .Some(p.text), inherit_hover: true, ..type(12.5, REGULAR, if on { p.text } else { p.secondary }) })
+                }
+            }
+            v.on_input { move e => right_click(e, .Card(c.clone())) }
+        }
+        if lists && s.playlists.len() > cards.len {
+            v.row(
+                "all",
+                ui.Box {
+                    h: .Fixed(30.0), align: .Center, pad: ui.Insets { left: 26.0 }
+                    style: v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover) })
+                }
+            ) { mut v =>
+                v.on_click(.GroupBy(.Playlists))
+                line(mut v, "text", "See all (${s.playlists.len()})", type(12.0, REGULAR, p.muted))
+            }
+        }
+    }
+}
+
+// Top bar
+
+/// A button or field that floats over the page.
+fn State.glass(s: State) -> ui.Style {
+    let p = s.theme
+    ui.Style {
+        radius: s.theme.round, border_w: 1.0, bg: .Some(if p.dark { p.surface.with_alpha(0.84) } else { p.bg.with_alpha(0.9) })
+        border: .Some(p.text.with_alpha(0.16)), hover_border: .Some(p.text.with_alpha(0.38))
+    }
+}
+
+fn chrome(s: State, mut v: ui.View<Msg>) {
+    let p = s.theme
+    v.row("chrome", ui.Box { h: .Fixed(50.0), gap: 12.0, align: .Center, pad: ui.Insets { left: INSET, top: 14.0, right: INSET } }) { mut v =>
+        v.row("nav", ui.Box { w: .Hug, h: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            glass_button(s, mut v, "Back", "chevron-left", .Text, s.back.len() > 0, .Back)
+            glass_button(s, mut v, "Forward", "chevron-right", .Text, s.forward.len() > 0, .Forward)
+            v.spacer("gap", .Fixed(0.0), .Fixed(1.0))
+            glass_button(s, mut v, "Home", "home", if s.place is .Home { .Accent } else { .Secondary }, true, .Go(.Home))
+        }
+        v.row("middle", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.stack("search", ui.Box { h: .Fixed(36.0), max_w: 440.0 }) { mut v =>
+                let style = v.style(ui.Style {
+                    pad: ui.Insets { left: 36.0, right: 64.0, top: 9.0, bottom: 9.0 }, pressed_border: .Some(p.accent), caret_ink: .Some(p.accent)
+                    font: ui.Font.sized(13.0, REGULAR), color: .Some(p.text), ..s.glass()
+                })
+                v.field("field", "Search songs, artists, albums…", s.query, ui.FieldSpec { h: .Fixed(36.0), style }) { move text => .Query(move text) }
+                v.on_key(.Enter, ui.Mods {}, .SearchNow)
+                v.on_input { move e => if e.kind is .Focus { .Send(.SearchFocused) } else { typing(e) } }
+                v.row("over", ui.Box { h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                    icon(s, mut v, "icon", "search", .Secondary, 16.0)
+                    if s.query.len() == 0 {
+                        v.space()
+                        if !(s.place is .Search) {
+                            let key = v.style(ui.Style { radius: 4.0, bg: .Some(p.hover), border_w: 1.0, border: .Some(p.track) })
+                            v.row("key", ui.Box { w: .Hug, h: .Fixed(20.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: key }) { mut v =>
+                                v.text("text", "Ctrl K", v.style(s.plain(10.5)))
+                            }
+                        }
+                    } else {
+                        v.space()
+                        icon_button(s, mut v, "Clear search", "close", .Secondary, 22.0, 14.0, .Query(""))
+                    }
+                }
+            }
+        }
+        v.row("account", ui.Box { w: .Hug, h: .Fill, gap: 8.0, align: .Center, min_w: 70.0, justify: .End }) { mut v =>
+            // A page that asks for it has the button itself, and the search stays where it is.
+            if s.invites() { v.spacer("room", .Fixed(s.connect_width(mut v)), .Fixed(1.0)) } else if s.guest() && !(s.session is .Starting) { connect_button(s, mut v) }
+            v.stack("Settings", ui.Box { w: .Fixed(34.0), h: .Fixed(34.0) }) { mut v =>
+                if s.photo.len() > 0 {
+                    let ring = v.style(ui.Style { corners: .Circle, border_w: 1.5, border: .Some(if s.place is .Settings { p.accent } else { p.text.with_alpha(0.16) }), bg: .Some(p.surface) })
+                    v.row("open", icon_box(34.0, ring)) { mut v =>
+                        v.on_click(.Go(.Settings))
+                        v.describe(0, "Settings")
+                        cover(s, mut v, "photo", s.photo, 28.0, 14.0)
+                    }
+                } else { glass_button(s, mut v, "Settings", "settings", if s.place is .Settings { .Accent } else { .Text }, true, .Go(.Settings)) }
+                if s.speaker.phase is .Failed || s.expiring() {
+                    v.row("alert", ui.Box { h: .Hug, justify: .End }) { mut v =>
+                        v.rect(
+                            "dot",
+                            ui.Box {
+                                w: .Fixed(9.0), h: .Fixed(9.0)
+                                style: v.style(ui.Style {
+                                    corners: .Circle, bg: .Some(if s.speaker.phase is .Failed { p.danger } else { p.warning })
+                                    border_w: 1.5, border: .Some(p.bg)
+                                })
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Where the search field is, for `Ctrl K` to focus.
+pub fn search_id() -> ui.Id {
+    let id = ui.Id.root()
+    for name in ["window", "app", "top", "content", "chrome", "middle", "search", "field"] { id = id.child(name) }
+    id
+}
+
+fn glass_button(s: State, mut v: ui.View<Msg>, label: str, glyph: str, tint: Tint, on: bool, move msg: Msg) {
+    let style = v.style(ui.Style { opacity: if on { 1.0 } else { 0.36 }, hover_border: if on { .Some(s.theme.text.with_alpha(0.38)) } else { .None }, ..s.glass() })
+    v.row(label, ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), align: .Center, justify: .Center, style }) { mut v =>
+        if on { v.on_click(move msg) }
+        v.describe(0, label)
+        if on { hot_icon(s, mut v, glyph, tint, 16.0) } else { styled_icon(s, mut v, "icon", glyph, tint, 16.0, ui.Style { opacity: 0.36 }) }
+    }
+}
+
+// Queue
+
+fn queue(s: State, mut v: ui.View<Msg>) {
+    let p = s.theme
+    let open = v.spring("queue", if s.show_queue { 1.0 } else { 0.0 }, ui.motion.SNAP)
+    if open <= 0.001 { return }
+    v.row("queue", ui.Box { w: .Fixed(QUEUE * clamp(open, 0.0, 1.0)), h: .Fill, style: v.style(ui.Style { bg: .Some(p.surface), clip_children: true }) }) { mut v =>
+        rule_down(s, mut v, "edge")
+        v.col("inner", ui.Box { w: .Fixed(QUEUE - 1.0), h: .Fill, gap: 12.0, pad: ui.Insets { left: 12.0, top: 18.0, right: 12.0 } }) { mut v =>
+            v.row("head", ui.Box { gap: 4.0, align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
+                line(mut v, "title", "Up Next", s.strong(15.0))
+                if !s.guest() && !s.own_queue { icon_button(s, mut v, "Refresh queue", "refresh", .Secondary, 26.0, 14.0, .RefreshQueue) }
+                icon_button(s, mut v, "Close queue", "close", .Secondary, 26.0, 14.0, .ToggleQueue)
+            }
+            heading_small(s, mut v, "now", "NOW PLAYING", false)
+            if s.now.track is .Some(track) {
+                let card = v.style(ui.Style { radius: s.theme.round, bg: .Some(p.bg), border_w: 1.0, border: .Some(p.line) })
+                v.row("playing", ui.Box { gap: 10.0, align: .Center, pad: ui.Insets.all(10.0), style: card }) { mut v =>
+                    cover(s, mut v, "cover", track.cover, 38.0, 5.0)
+                    v.col("text", ui.Box { gap: 2.0 }) { mut v =>
+                        line(mut v, "title", track.title, type(13.0, SEMIBOLD, p.accent))
+                        maker_links(s, mut v, "artist", track, 11.5, p.secondary, .None)
+                    }
+                    if s.now.playing { bars(mut v, p.accent) }
+                }
+                v.on_input { move e => right_click(e, .Now) }
+            } else { v.row("nothing", ui.Box { pad: ui.Insets.xy(4.0, 0.0) }) { mut v => v.text("text", "Nothing playing", v.style(s.plain(12.5))) } }
+            heading_small(s, mut v, "next", "NEXT UP", s.own_queue)
+            if s.queue.len() == 0 {
+                v.row("empty", ui.Box { pad: ui.Insets.xy(4.0, 8.0) }) { mut v => v.text("text", "Nothing queued up next.", v.style(s.plain(12.5))) }
+            }
+            v.scroll("rows", ui.Box { h: .Fill }) { mut v =>
+                let keys = s.queue_keys()
+                let heights: Vec<f32> = [54.0 for _k in keys]
+                reorder(s, mut v, .Queue, keys.view_of(), heights.view_of(), 0.0, 6.0) { mut v, i => queue_row(s, mut v, i, s.queue[i]) }
+            }
+        }
+    }
+}
+
+/// What tells queued songs apart as they move: one that is there twice is told by which it is.
+fn State.queue_keys(s: State) -> Vec<str> {
+    let seen: Map<str, u64> = Map.new()
+    let out: Vec<str> = []
+    for t in s.queue {
+        let n = seen.lookup_str(t.uri) ?? 0
+        seen.insert(t.uri.clone(), n + 1)
+        out.push("${t.uri}#${n}")
+    }
+    out
+}
+
+fn queue_row(s: State, mut v: ui.View<Msg>, i: u64, track: Track) {
+    let p = s.theme
+    let style = v.style(ui.Style { radius: s.theme.round, bg: .Some(ui.Color.clear()), hover_bg: .Some(s.hover()), pressed_bg: .Some(p.pressed) })
+    v.row("menu", ui.Box {}) { mut v =>
+        v.row("song", ui.Box { h: .Fixed(54.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0), style }) { mut v =>
+        drag_or_click(s, mut v, .Queue, i, .PlayQueued(i))
+        styled_icon(s, mut v, "grip", "grip", .Secondary, 16.0, ui.Style { opacity: 0.32, hover_opacity: .Some(0.8), inherit_hover: true })
+        cover(s, mut v, "cover", track.cover, 38.0, 5.0)
+        v.col("text", ui.Box { gap: 2.0 }) { mut v =>
+            line(mut v, "title", track.title, type(13.0, MEDIUM, p.text))
+            maker_links(s, mut v, "artist", track, 11.5, p.secondary, .Some(i))
+        }
+        v.text("length", clock(track.ms), v.style(s.plain(11.5)))
+        v.row("Remove from queue", icon_box(22.0, v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true, ..round_face(s) }))) { mut v =>
+            v.on_click(.Unqueue(i))
+            v.describe(0, "Remove from queue")
+            icon(s, mut v, "icon", "close", .Secondary, 13.0)
+        }
+        }
+    }
+    v.on_input { move e => track_input(e, track, .None, .Some(i)) }
+}
+
+fn heading_small(s: State, mut v: ui.View<Msg>, key: str, text: str, resets: bool) {
+    v.row(key, ui.Box { h: .Fixed(16.0), align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
+        line(mut v, "text", text, s.plain(11.0))
+        if resets { link(s, mut v, "reset", "Reset", type(11.5, MEDIUM, s.theme.secondary), .ResetQueue) }
+    }
+}
+
+// Player
+
+fn player(s: State, mut v: ui.View<Msg>) {
+    let p = s.theme
+    // The Go app's shares of the room: 1.35, 0.95 and 0.65, with least and most widths. What the
+    // song cannot take goes to the two sides.
+    let room = s.w - 80.0
+    let full = room * 0.95 / 2.95 >= SONG
+    let right = std.num.max<f32>(if full { (room - SONG) * 0.65 / 2.0 } else { room * 0.65 / 2.95 }, 240.0)
+    let left = if full { room - SONG - right } else { std.num.max<f32>((room - right) * 1.35 / 2.3, 420.0) }
+    let middle = room - right - left
+    let style = v.style(ui.Style { bg: .Some(p.bar) })
+    v.row("player", ui.Box { h: .Fixed(BAR - 1.0), gap: 20.0, align: .Center, pad: ui.Insets.xy(20.0, 0.0), style }) { mut v =>
+        v.row("transport", ui.Box { w: .Fixed(left), h: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            play_button(s, mut v, "play", 38.0, 16.0, s.now.playing, false, .TogglePlay)
+            icon_button(s, mut v, "Previous", "previous", .Secondary, 30.0, 16.0, .Skip { forward: false })
+            icon_button(s, mut v, "Next", "next", .Secondary, 30.0, 16.0, .Skip { forward: true })
+            icon_button(s, mut v, "Shuffle", "shuffle", if s.now.shuffle { .Accent } else { .Secondary }, 30.0, 16.0, .ToggleShuffle)
+            v.stack("repeat", ui.Box { w: .Fixed(30.0), h: .Fixed(30.0) }) { mut v =>
+                icon_button(s, mut v, "Repeat", "repeat", if s.now.repeat is .Off { .Secondary } else { .Accent }, 30.0, 16.0, .CycleRepeat)
+                if s.now.repeat is .One { v.text("one", "1", v.style(ui.Style { pad: ui.Insets { left: 22.0, top: 1.0 }, ..type(9.0, BOLD, p.accent) })) }
+            }
+            seek_bar(s, left - 38.0 - 5.0 * 30.0 - 6.0 * 8.0 - 2.0 * 38.0, mut v)
+            v.row("Volume", icon_box(30.0, v.style(round_face(s)))) { mut v =>
+                v.describe(0, "Volume")
+                hot_icon(s, mut v, if s.now.volume == 0 { "volume_mute" } else { "volume" }, .Secondary, 18.0)
+            }
+            v.on_input { move e => if e.kind is .Wheel { .. } { volume_wheel(e) } else { opened(e, .Volume) } }
+        }
+        v.row("song", ui.Box { h: .Fill, max_w: middle, gap: 12.0, align: .Center }) { mut v =>
+            if s.now.track is .Some(track) {
+                v.row("Song Info", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) }) { mut v =>
+                    v.on_click(.ShowSong { lyrics: false })
+                    v.describe(0, "Song Info")
+                    cover(s, mut v, "cover", track.cover, 48.0, 6.0)
+                }
+                v.col("text", ui.Box { gap: 1.0 }) { mut v =>
+                    v.row("title", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) }) { mut v =>
+                        v.on_click(if track.is_episode() { .Go(.Episode(track.clone())) } else { .ShowSong { lyrics: false } })
+                        line(mut v, "text", track.title, ui.Style { hover_color: .Some(p.accent), inherit_hover: true, ..type(13.5, SEMIBOLD, p.text) })
+                    }
+                    maker_links(s, mut v, "artist", track, 12.0, p.secondary, .None)
+                    if track.album.len() > 0 && !track.is_episode() { album_link(s, mut v, "album", track, .Fill, type(11.5, REGULAR, p.muted)) }
+                }
+            } else {
+                v.row("mark", icon_box(48.0, v.style(ui.Style { radius: 6.0, bg: .Some(p.hover) }))) { mut v => icon(s, mut v, "icon", "note", .Secondary, 20.0) }
+                v.col("text", ui.Box { gap: 2.0 }) { mut v =>
+                    line(mut v, "title", "Nothing playing", type(13.5, SEMIBOLD, p.text))
+                    line(mut v, "about", if s.guest() { "Connect Spotify to play music" } else { "Choose a song to play" }, s.plain(12.0))
+                }
+            }
+        }
+        v.on_input { move e => right_click(e, .Now) }
+        v.row("actions", ui.Box { w: .Fixed(right), h: .Fill, gap: 6.0, align: .Center, justify: .End }) { mut v =>
+            if s.now.track is .Some(track) {
+                heart(s, mut v, track, 30.0)
+                if !track.is_episode() { icon_opener(s, mut v, "Add to playlist", "playlist-add-box", .Secondary, 30.0, 18.0, .AddTo([track.clone()])) }
+            }
+            icon_button(s, mut v, "Lyrics", "lyrics", if s.place is .Song && s.docked { .Accent } else { .Secondary }, 30.0, 18.0, .ShowSong { lyrics: true })
+            icon_opener(s, mut v, "Connect to a device", "devices", if s.now.device.len() > 0 { .Accent } else { .Secondary }, 30.0, 18.0, .Devices)
+            icon_opener(s, mut v, "More", "more", .Secondary, 30.0, 18.0, .NowMore)
+            v.row("divider", ui.Box { w: .Fixed(9.0), h: .Fixed(20.0), justify: .Center }) { mut v =>
+                v.rect("line", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(p.track) }) })
+            }
+            icon_button(s, mut v, "Queue", "queue", if s.show_queue { .Accent } else { .Secondary }, 30.0, 18.0, .ToggleQueue)
+        }
+    }
+}
+
+fn seek_bar(s: State, width: f32, mut v: ui.View<Msg>) {
+    let length = if s.now.track is .Some(t) { t.ms } else { 0 }
+    let at = s.position()
+    v.row("time", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets { left: 4.0, right: 2.0 } }) { mut v =>
+        v.text_box("at", clock(at), .Fixed(30.0), .Hug, v.style(ui.Style { text_align: .Some(.Right), ..s.plain(11.5) }))
+        let ratio: f32 = if length > 0 { at.to_f32() / length.to_f32() } else { 0.0 }
+        v.spacer("a", .Fixed(0.0), .Fixed(1.0))
+        slider(s, mut v, "seek", "Seek", width - 14.0, ratio, s.held is .Some(_), false) { to, done => if done { .DropSeek(to) } else { .DragSeek(to) } }
+        v.spacer("b", .Fixed(0.0), .Fixed(1.0))
+        v.text_box("length", clock(length), .Fixed(30.0), .Hug, v.style(s.plain(11.5)))
+    }
+}
+
+fn toast(s: State, mut v: ui.View<Msg>) {
+    let p = s.theme
+    let shown = v.spring("toast", if s.now_ns < s.toast_ns { 1.0 } else { 0.0 }, ui.motion.SNAP)
+    if shown <= 0.01 { return }
+    // Only the pill is an overlay: one over the whole window would take every click.
+    v.col("toast", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: SIDEBAR } }) { mut v =>
+        v.space()
+        let style = v.style(ui.Style {
+            radius: s.theme.round, bg: .Some(p.surface), border_w: 1.0, border: .Some(p.track), overlay: true, blocks_input: false, opacity: clamp(shown, 0.0, 1.0)
+            shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.5
+        })
+        v.row("pill", ui.Box { w: .Hug, h: .Fixed(40.0), gap: 10.0, align: .Center, pad: ui.Insets { left: 16.0, right: 8.0 }, style }) { mut v =>
+            v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(p.accent) }) })
+            v.text("text", s.toast, v.style(type(13.0, MEDIUM, p.text)))
+            if s.inviting && s.session is .SignedOut { link(s, mut v, "connect", "Connect", type(13.0, SEMIBOLD, p.accent), .SignIn) }
+            icon_button(s, mut v, "Dismiss", "close", .Secondary, 26.0, 16.0, .CloseToast)
+        }
+        v.spacer("below", .Fill, .Fixed(BAR + 8.0 + 10.0 * shown))
+    }
+}
+
+/// The cursor for what the pointer is on, or for what it holds until that is let go of: a text
+/// cursor in a field, a hand on what a click does something to, and an arrow on everything else.
+pub fn cursor_at(scene: ui.Scene<Msg>) -> ui.PointerCursor {
+    let id = if scene.pressed().is_none() { scene.hovered() } else { scene.pressed() }
+    let decl = scene.slab.v.decl
+    let .Some(at) = decl.find(id) else { return .Default }
+    if scene.slab.v.fields.any({ f => f.node == at }) { return .Text }
+    // Around an open popup a click only closes it.
+    if id == away_id() { return .Default }
+    // What opens a popup has no message of its own, but like every button it has a name.
+    if decl.msg[at.to_u64()] is .Some(_) || decl.marks.any({ m => m.node == at && m.value_len > 0 }) { .Pointer } else { .Default }
+}

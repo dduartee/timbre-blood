@@ -1,0 +1,124 @@
+/// A list whose rows are dragged into another order. The row that is held follows the pointer, the
+/// others make room for it, and a mark shows where it would land.
+namespace timbre
+
+/// Close enough to the pointer to look tied to it, while still knowing how fast it goes, so that
+/// the row that is let go of carries on at that speed.
+const FOLLOW: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.01, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.01, bounce: 0.0 } }
+const LAND: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.32, bounce: 0.12 }, exit: ui.motion.Spring { duration: 0.32, bounce: 0.12 } }
+/// How long a row that was let go of takes to land.
+pub const LANDING_NS: u64 = 500_000_000
+
+/// Draws `keys.len` rows with `row`, the one held above the rest. `heights` are the rows' own, each
+/// with the `gap` under it, and `keys` tell them apart whatever their order. A row held past an end of the
+/// list gives way by up to `slack`.
+fn reorder(s: State, mut v: ui.View<Msg>, of: Dragged, keys: [str], heights: [f32], gap: f32, slack: f32, row: |mut ui.View<Msg>, u64| -> ()) {
+    let p = s.theme
+    let tops: Vec<f32> = []
+    let total: f32 = 0.0
+    for h in heights {
+        tops.push(total)
+        total += h
+    }
+    let drag: Option<Drag> = .None
+    let held: Option<u64> = .None
+    if s.landed is .Some((list, at)) { if list == of && at < keys.len { held = .Some(at) } }
+    if s.drag is .Some(d) {
+        if d.of == of && d.from < keys.len && d.to < keys.len {
+            drag = .Some(d)
+            held = .Some(d.from)
+        }
+    }
+    v.stack("list", ui.Box { h: .Fixed(total + 2.0 * slack) }) { mut v =>
+        let lift = clamp(v.spring("lift", if drag is .Some(_) { 1.0 } else { 0.0 }, ui.motion.SETTLE), 0.0, 1.0)
+        if held is .Some(at) {
+            let to = if drag is .Some(d) { d.to } else { at }
+            let top = if to > at { tops[to] + heights[to] - heights[at] } else { tops[to] }
+            let y = v.spring("slot", top, ui.motion.SETTLE)
+            let style = v.style(ui.Style {
+                radius: s.theme.round, bg: .Some(p.accent.with_alpha(0.03)), border_w: 1.0, border: .Some(p.accent.with_alpha(0.35)), opacity: lift
+            })
+            v.col("slot", ui.Box { h: .Fixed(slack + y + heights[at] - gap), pad: ui.Insets { top: slack + y } }) { mut v =>
+                v.rect("mark", ui.Box { h: .Fill, style })
+            }
+        }
+        // The one that is held comes last, over the others.
+        let order: Vec<u64> = [i for i in 0..keys.len if held != .Some(i)]
+        if held is .Some(at) { order.push(at) }
+        for i in order {
+            let y = if held is .Some(at) {
+                if i != at { v.spring("y${keys[i]}", tops[i] + aside(drag, i, heights[at]), ui.motion.SETTLE) }
+                else if drag is .Some(d) { v.spring("y${keys[i]}", give(tops[i] + d.dy, total - heights[i], slack), FOLLOW) }
+                else { v.spring("y${keys[i]}", tops[i], LAND) }
+            } else { tops[i] }
+            place(s, mut v, keys[i], slack + y, heights[i] - gap, if held == .Some(i) { lift } else { 0.0 }, held == .Some(i) && drag is .Some(_)) { mut v => row(mut v, i) }
+        }
+    }
+}
+
+/// What a row turns under the pointer. Not while something is dragged over it, or it would look like
+/// the place for that.
+fn State.hover(s: State) -> ui.Color { if s.drag is .Some(_) { ui.Color.clear() } else { s.theme.hover } }
+
+/// How far row `i` moves to make room for the one that is held, which is `height` tall.
+fn aside(drag: Option<Drag>, i: u64, height: f32) -> f32 {
+    let .Some(d) = drag else { return 0.0 }
+    if i > d.from && i <= d.to { 0.0 - height } else if i < d.from && i >= d.to { height } else { 0.0 }
+}
+
+/// `y` kept between 0 and `most`, going past them ever harder and never by more than `slack`.
+fn give(y: f32, most: f32, slack: f32) -> f32 {
+    if y < 0.0 { 0.0 - slack * (1.0 - 1.0 / (1.0 - y / 60.0)) }
+    else if y > most { most + slack * (1.0 - 1.0 / (1.0 + (y - most) / 60.0)) }
+    else { y }
+}
+
+/// Draws a row `y` down the list, raised off it by `lift`, from 0 to 1. A `solid` one hides what is
+/// under it however little it is raised.
+fn place(s: State, mut v: ui.View<Msg>, key: str, y: f32, height: f32, lift: f32, solid: bool, row: |mut ui.View<Msg>| -> ()) {
+    let p = s.theme
+    v.col(key, ui.Box { h: .Fixed(y + height), pad: ui.Insets { top: y } }) { mut v =>
+        let style = if solid || lift > 0.01 {
+            v.style(ui.Style {
+                radius: s.theme.round, bg: .Some(p.surface.with_alpha(if solid { 1.0 } else { lift })), border_w: 1.0, border: .Some(p.track.with_alpha(lift))
+                shadow_blur: 20.0, shadow_dy: 6.0 * lift, shadow_alpha: 0.45 * lift
+            })
+        } else { v.style(ui.Style {}) }
+        v.col("row", ui.Box { h: .Fixed(height), style }) { mut v => row(mut v) }
+    }
+}
+
+/// Lets a row be dragged to another place in its list, or clicked when the pointer hardly moves. Both
+/// go on the one box: a press takes only the topmost, and a drag there keeps the click to itself.
+fn drag_or_click(s: State, mut v: ui.View<Msg>, of: Dragged, from: u64, move click: Msg) {
+    v.on_click(click.clone())
+    v.on_drag { e =>
+        if s.drag is .None && e.dx.abs() < 4.0 && e.dy.abs() < 4.0 {
+            if e.kind is .End { .Some(click.clone()) } else { .None }
+        } else { .Some(dragged(e, of, from)) }
+    }
+}
+
+/// What `e` does to row `from`. A drag that is called off leaves the row where it was.
+fn dragged(e: ui.DragEvent, of: Dragged, from: u64) -> Msg {
+    let dy = if e.kind is .Cancel { 0.0 } else { e.dy }
+    .Drag { of, from, dy, x: e.rect.x + e.dx, y: e.rect.y + dy, done: e.kind is .End | .Cancel }
+}
+
+/// The playlist on its way to the pins, over everything else.
+fn carried(s: State, mut v: ui.View<Msg>) {
+    let .Some(d) = s.drag else { return }
+    let lists = s.side_playlists()
+    if !(d.of is .Playlist) || d.from >= lists.len() { return }
+    let p = s.theme
+    let over = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col("carried", ui.Box { h: .Fill, pad: ui.Insets { left: std.num.max<f32>(d.x, 0.0), top: std.num.max<f32>(d.y, 0.0) }, style: over }) { mut v =>
+        let style = v.style(ui.Style {
+            radius: s.theme.round, bg: .Some(p.surface), border_w: 1.0, border: .Some(p.track), shadow_blur: 20.0, shadow_dy: 6.0, shadow_alpha: 0.45
+        })
+        v.row("card", ui.Box { w: .Fixed(SIDEBAR - 24.0), h: .Fixed(30.0), gap: 9.0, align: .Center, pad: ui.Insets { left: 26.0, right: 8.0 }, style }) { mut v =>
+            icon(s, mut v, "icon", lists[d.from].kind.glyph(), .Text, 14.0)
+            line(mut v, "name", lists[d.from].title, type(12.5, REGULAR, p.text))
+        }
+    }
+}

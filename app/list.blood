@@ -1,0 +1,165 @@
+/// The songs of a playlist, an album, or the liked songs.
+namespace timbre
+
+/// How wide the column beside the songs is.
+fn State.side_width(s: State) -> f32 { clamp(s.inner() * 0.29, 264.0, 420.0) }
+
+fn list_page(s: State, card: Card, mut v: ui.View<Msg>) {
+    let album = card.kind is .Album
+    let offset = s.scroll_offset(mut v)
+    v.row("list", ui.Box { h: .Fill, gap: 36.0, pad: ui.Insets.xy(INSET, 0.0) }) { mut v =>
+        v.stack("main", ui.Box { h: .Fill }) { mut v =>
+            let cols = Columns { number: 34.0, cover: if album { 0.0 } else { 40.0 }, extra: if album { 0.0 } else { 144.0 }, length: 62.0, turn: .List, select: true }
+            v.list("rows", ui.Box { h: .Fill }, s.list_at(offset)) { mut v =>
+                if s.rows_at(offset).0 == 0 { list_head(s, card, mut v) }
+                list_rows(s, offset, mut v) { mut v, i, track => track_row(s, mut v, i, track, .Open, cols) }
+            }
+            v.on_input { move e => wheel(e) }
+            list_empty(s, mut v)
+        }
+        if s.has_side() { list_side(s, card, mut v) }
+    }
+    scrollbar(s, offset, 56.0, mut v)
+}
+
+/// Says why the open list shows nothing.
+fn list_empty(s: State, mut v: ui.View<Msg>) {
+    if s.listed.len() > 0 { return }
+    let typed = s.find.trim()
+    v.row("none", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets { left: 8.0, top: HEAD + 20.0 } }) { mut v =>
+        let episodes = s.lists_episodes()
+        let text = if typed.len() > 0 {
+            "No ${if episodes { "episodes" } else { "tracks" }} match “${typed}”"
+        } else if s.loading {
+            "Loading…"
+        } else if s.failed && s.tracks.len() == 0 {
+            "Couldn’t load this list"
+        } else if s.saved_only {
+            "No saved episodes from this podcast"
+        } else {
+            "Nothing here yet"
+        }
+        v.text("text", text, v.style(s.plain(13.5)))
+        if s.failed && s.tracks.len() == 0 && !s.loading { pill(s, mut v, "Try again", false, .Again) }
+    }
+}
+
+fn list_head(s: State, card: Card, mut v: ui.View<Msg>) {
+    let p = s.theme
+    let album = card.kind is .Album
+    v.col("head", ui.Box { h: .Fixed(HEAD), pad: ui.Insets { top: 62.0 } }) { mut v =>
+        line(mut v, "title", card.title, s.strong(30.0))
+        v.spacer("gap", .Fill, .Fixed(8.0))
+        v.row("about", ui.Box { h: .Fixed(18.0), gap: 5.0, align: .Center }) { mut v =>
+            let owner = card.sub.len() > 0 && !(card.kind is .Liked | .Repeat)
+            if owner {
+                if !album { v.text("by", "By", v.style(s.plain(13.5))) }
+                let style = type(13.5, MEDIUM, p.text)
+                if album && s.tracks.len() > 0 && s.tracks[0].maker() is .Some(artist) {
+                    link(s, mut v, "who", card.sub, style, .Go(.Open(artist.clone())))
+                } else {
+                    v.text("who", card.sub, v.style(style))
+                }
+            }
+            let facts: Vec<str> = []
+            if card.year.len() > 0 { facts.push(card.year.clone()) }
+            if s.tracks.len() > 0 {
+                facts.push(songs(s.tracks.len()))
+                facts.push(total_time(s.tracks.view_of()))
+            }
+            let text = std.text.join(facts, "  ·  ")
+            v.text("facts", if owner && text.len() > 0 { "·  ${text}" } else { text }, v.style(s.plain(13.5)))
+        }
+        v.spacer("gap2", .Fill, .Fixed(14.0))
+        if s.chosen.len() > 0 { chosen_bar(s, mut v) } else { list_bar(s, card, mut v) }
+        v.space()
+        column_names(s, mut v, 34.0, if album { 0.0 } else { 144.0 }, 62.0, 106.0)
+        rule(s, mut v, "line")
+        v.spacer("gap3", .Fill, .Fixed(6.0))
+    }
+}
+
+fn list_bar(s: State, card: Card, mut v: ui.View<Msg>) {
+    v.row("bar", ui.Box { h: .Fixed(44.0), gap: 8.0, align: .Center }) { mut v =>
+        play_button(s, mut v, "play", 40.0, 16.0, s.plays(card), true, .PlayOpen)
+        if !s.guest() { icon_button(s, mut v, "Shuffle", "shuffle", if s.now.shuffle { .Accent } else { .Secondary }, 34.0, 18.0, .ToggleShuffle) }
+        if card.kind is .Album && !s.guest() {
+            let on = s.saved(card)
+            icon_button(
+                s, mut v, if on { "Remove from library" } else { "Save to library" }, if on { "check" } else { "playlist-add" },
+                if on { .Accent } else { .Secondary }, 34.0, 18.0, .LikeCard(card.clone())
+            )
+        }
+        if !s.guest() { icon_button(s, mut v, "Add list to queue", "queue-add", .Secondary, 34.0, 18.0, .EnqueueOpen) }
+        icon_opener(s, mut v, "More", "more", .Secondary, 34.0, 18.0, .List(card.clone()))
+        v.space()
+        find_box(s, mut v, "Search tracks", 220.0)
+    }
+}
+
+/// What can be done to the selected songs together.
+fn chosen_bar(s: State, mut v: ui.View<Msg>) {
+    let p = s.theme
+    let tracks = s.chosen_tracks()
+    let all = !tracks.any { t => !s.likes(t) }
+    v.row(
+        "bar",
+        ui.Box {
+            h: .Fixed(44.0), gap: 6.0, align: .Center, pad: ui.Insets { left: 14.0, right: 8.0 }
+            style: v.style(ui.Style {
+                radius: s.theme.round, bg: .Some(p.accent.with_alpha(0.12)), border_w: 1.0, border: .Some(p.accent.with_alpha(0.35))
+            })
+        }
+    ) { mut v =>
+        line(mut v, "count", "${s.chosen.len()} selected", type(13.5, SEMIBOLD, p.text))
+        icon_button(
+            s, mut v, if all { "Remove from Liked Songs" } else { "Save to Liked Songs" }, if all { "heart-filled" } else { "heart" },
+            if all { .Accent } else { .Secondary }, 34.0, 18.0, .Like(tracks.clone())
+        )
+        icon_opener(s, mut v, "Add to playlist", "playlist-add", .Secondary, 34.0, 18.0, .AddTo(tracks.clone()))
+        icon_button(s, mut v, "Add to queue", "queue-add", .Secondary, 34.0, 18.0, .Enqueue(tracks.clone()))
+        icon_opener(s, mut v, "More", "more", .Secondary, 34.0, 18.0, .Chosen)
+        icon_button(s, mut v, "Clear selection", "close", .Secondary, 34.0, 16.0, .ChooseNone)
+    }
+}
+
+/// The picture of a list: its own, or else its first song's. The liked songs have a heart instead.
+fn State.list_cover(s: State, card: Card) -> str {
+    if card.kind is .Liked { "" } else if card.cover.len() > 0 || s.tracks.len() == 0 { card.cover.clone() } else { s.tracks[0].cover.clone() }
+}
+
+/// The list's cover, its genres, and who is in it.
+fn list_side(s: State, card: Card, mut v: ui.View<Msg>) {
+    let p = s.theme
+    let width = s.side_width()
+    v.scroll("side", ui.Box { w: .Fixed(width), h: .Fill, gap: 20.0, pad: ui.Insets { top: 64.0, bottom: 32.0 } }) { mut v =>
+        if card.kind is .Liked { liked_art(s, width, mut v) } else {
+            wide_picture(s, mut v, "art", s.list_cover(card), card.kind.glyph(), width, width, 0.5, ui.Style { radius: s.theme.round, shadow_blur: 32.0, shadow_dy: 12.0, shadow_alpha: 0.4 })
+        }
+        if card.about.len() > 0 && card.kind is .Playlist { v.text_box("about", card.about, .Fill, .Hug, v.style(s.plain(13.0))) }
+        v.col("artists", ui.Box {}) { mut v =>
+            let artists = s.side_artists()
+            for i in 0..artists.len() {
+                let a = artists[i]
+                v.row_ix(
+                    i,
+                    ui.Box {
+                        h: .Fixed(52.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0)
+                        style: v.style(ui.Style { radius: s.theme.round, bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover) })
+                    }
+                ) { mut v =>
+                    v.on_click(.Go(.Open(a.card())))
+                    avatar(s, mut v, "photo", a.name, if s.people.lookup_str(a.id) is .Some(c) { c.cover.clone() } else { "" }, 40.0)
+                    line(mut v, "name", a.name, type(13.5, MEDIUM, p.text))
+                }
+            }
+        }
+    }
+}
+
+/// Spotify's own picture for liked songs.
+fn liked_art(s: State, side: f32, mut v: ui.View<Msg>) {
+    let blue = ui.Gradient { from: ui.Color.srgb(0x4A, 0x10, 0xF5, 1.0), to: ui.Color.srgb(0x8E, 0x8A, 0xE8, 1.0), vertical: true }
+    let style = v.style(ui.Style { radius: s.theme.round, gradient: .Some(blue), shadow_blur: 32.0, shadow_dy: 12.0, shadow_alpha: 0.4 })
+    v.row("art", icon_box(side, style)) { mut v => icon(s, mut v, "heart", "heart-filled", .White, side * 0.44) }
+}

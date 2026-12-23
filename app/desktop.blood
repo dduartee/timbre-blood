@@ -1,0 +1,287 @@
+/// Timbre on the desktop: what plays, for the media keys and the bar (MPRIS), and an icon in the
+/// tray (StatusNotifierItem) whose menu is a `dbusmenu`. All three are D-Bus conventions.
+namespace timbre
+
+const MEDIA: str = "org.mpris.MediaPlayer2"
+const PLAYER: str = "org.mpris.MediaPlayer2.Player"
+const PROPERTIES: str = "org.freedesktop.DBus.Properties"
+const TRAY: str = "org.kde.StatusNotifierItem"
+const WATCHER: str = "org.kde.StatusNotifierWatcher"
+const TRAY_MENU: str = "com.canonical.dbusmenu"
+const BUS: str = "org.freedesktop.DBus"
+/// The name that says Timbre Blood is running.
+const RUNNING: str = "org.mpris.MediaPlayer2.timbre_blood"
+
+/// What the desktop is told is playing. The song was at `ms` at `at`, in milliseconds since 1970.
+@derive(Eq)
+pub struct Desk { track: Option<Track> = .None, playing: bool = false, ms: u64 = 0, at: i64 = 0, volume: u64 = 100, shuffle: bool = false, repeat: Repeat = .Off }
+
+pub fn State.desk(s: State, wall: i64) -> Desk {
+    Desk { track: s.now.track.clone(), playing: s.now.playing, ms: s.position(), at: wall, volume: s.now.volume, shuffle: s.now.shuffle, repeat: s.now.repeat }
+}
+
+pub fn Desk.position(d: Desk, wall: i64) -> u64 { if d.playing && wall > d.at { d.ms + (wall - d.at).to_u64() } else { d.ms } }
+
+/// Whether `d` tells the same as `other` but for the time that has passed, and whether the song
+/// has been moved.
+pub fn Desk.differs(d: Desk, other: Desk) -> (bool, bool) {
+    let same = Desk { ms: 0, at: 0, ..d.clone() } == Desk { ms: 0, at: 0, ..other.clone() }
+    let expected = other.position(d.at).to_i64()
+    let off = d.ms.to_i64() - expected
+    (!same, off > 1500 || off < -1500)
+}
+
+fn text(t: str) -> Arg { .Text(t.clone()) }
+
+/// The properties of the interface `iface`.
+pub fn Desk.properties(d: Desk, iface: str, wall: i64) -> Vec<(str, Arg)> {
+    match iface {
+        "org.mpris.MediaPlayer2" => [
+            ("CanQuit", Arg.Flag(true)), ("CanRaise", Arg.Flag(true)), ("HasTrackList", Arg.Flag(false)), ("Identity", text("Timbre Blood")), ("DesktopEntry", text("timbre-blood"))
+            ("SupportedUriSchemes", Arg.Texts([])), ("SupportedMimeTypes", Arg.Texts([]))
+        ]
+        "org.mpris.MediaPlayer2.Player" => [
+            ("PlaybackStatus", text(if d.track is .None { "Stopped" } else if d.playing { "Playing" } else { "Paused" }))
+            ("LoopStatus", text(match d.repeat { .Off => "None", .All => "Playlist", .One => "Track" })), ("Shuffle", Arg.Flag(d.shuffle))
+            ("Volume", Arg.Real(d.volume.to_f64() / 100.0)), ("Metadata", Arg.Dict(d.metadata())), ("Position", Arg.Long(d.position(wall).to_i64() * 1000))
+            ("Rate", Arg.Real(1.0)), ("MinimumRate", Arg.Real(1.0)), ("MaximumRate", Arg.Real(1.0)), ("CanGoNext", Arg.Flag(true)), ("CanGoPrevious", Arg.Flag(true))
+            ("CanPlay", Arg.Flag(true)), ("CanPause", Arg.Flag(true)), ("CanSeek", Arg.Flag(true)), ("CanControl", Arg.Flag(true))
+        ]
+        "org.kde.StatusNotifierItem" => [
+            ("Category", text("ApplicationStatus")), ("Id", text("timbre-blood")), ("Title", text("Timbre Blood")), ("Status", text("Active")), ("WindowId", Arg.Int(0i32))
+            ("IconName", text("timbre-blood")), ("IconThemePath", text("")), ("OverlayIconName", text("")), ("AttentionIconName", text("")), ("ItemIsMenu", Arg.Flag(false))
+            ("Menu", Arg.Path("/Menu"))
+            (
+                "ToolTip",
+                Arg.Struct([
+                    text(""), .List { of: "(iiay)", items: [] }, text(if d.track is .Some(t) { t.title } else { "Timbre Blood" }),
+                    text(if d.track is .Some(t) { t.artist } else { "" })
+                ])
+            )
+        ]
+        "com.canonical.dbusmenu" => [("Version", Arg.Count(3u32)), ("TextDirection", text("ltr")), ("Status", text("normal")), ("IconThemePath", Arg.Texts([]))]
+        _ => []
+    }
+}
+
+fn Desk.metadata(d: Desk) -> Vec<(str, Arg)> {
+    let .Some(t) = d.track else { return [("mpris:trackid", Arg.Path("/org/mpris/MediaPlayer2/TrackList/NoTrack"))] }
+    let out: Vec<(str, Arg)> = [
+        ("mpris:trackid", Arg.Path("/timbre/${t.uri.replace(":", "/")}")), ("mpris:length", Arg.Long(t.ms.to_i64() * 1000)), ("xesam:title", text(t.title))
+        ("xesam:artist", Arg.Texts(if t.artists.len() > 0 { [a.name.clone() for a in t.artists] } else { [t.artist.clone()] })), ("xesam:album", text(t.album))
+    ]
+    if t.cover.starts_with("http") { out.push(("mpris:artUrl", text(t.cover))) }
+    if web_link(t.uri).len() > 0 { out.push(("xesam:url", text(web_link(t.uri)))) }
+    out
+}
+
+/// What each row of the tray's menu says. The empty one is a line between the others.
+const ROWS: [str; 5] = ["Show / Hide Timbre Blood", "Play / Pause", "Next Track", "", "Quit"]
+
+fn tray_row(id: i32) -> Vec<(str, Arg)> {
+    if id <= 0i32 || id > 5i32 { return [("children-display", text("submenu"))] }
+    let label = ROWS[(id - 1i32).to_u64()]
+    if label.len() == 0 { [("type", text("separator"))] } else { [("label", text(label))] }
+}
+
+fn tray_rows() -> Vec<Arg> {
+    let rows: Vec<Arg> = [Arg.Any([.Struct([.Int(id), .Dict(tray_row(id)), .List { of: "v", items: [] }])]) for id in 1i32..6i32]
+    [.Count(1u32), .Struct([.Int(0i32), .Dict(tray_row(0i32)), .List { of: "v", items: move rows }])]
+}
+
+fn tray_click(id: i64) -> Vec<Msg> {
+    match id { 1 => [.ToggleWindow], 2 => [.TogglePlay], 3 => [.Skip { forward: true }], 5 => [.Quit], _ => [] }
+}
+
+/// What the app is to do about the call `m`, and what the caller gets. Nothing is for a call this
+/// app doesn't know.
+pub fn Desk.answer(d: Desk, m: Message, wall: i64) -> Option<(Vec<Msg>, Vec<Arg>)> {
+    match m.iface {
+        "org.mpris.MediaPlayer2" => match m.member { "Raise" => .Some(([.Raise], [])), "Quit" => .Some(([.Quit], [])), _ => .None }
+        "org.mpris.MediaPlayer2.Player" => match m.member {
+            "Next" => .Some(([.Skip { forward: true }], []))
+            "Previous" => .Some(([.Skip { forward: false }], []))
+            "PlayPause" => .Some(([.TogglePlay], []))
+            "Pause" | "Stop" => .Some(([.Pause], []))
+            "Play" => .Some((if d.playing { [] } else { [.TogglePlay] }, []))
+            "Seek" => .Some(([.SeekBy(m.int(0) / 1000)], []))
+            "SetPosition" => .Some((if m.int(1) >= 0 { [.SeekTo((m.int(1) / 1000).to_u64())] } else { [] }, []))
+            "OpenUri" => .Some(([], []))
+            _ => .None
+        }
+        "org.freedesktop.DBus.Properties" => match m.member {
+            "GetAll" => .Some(([], [.Dict(d.properties(m.text(0), wall))]))
+            "Get" => {
+                for (name, value) in d.properties(m.text(0), wall) { if name == m.text(1) { return .Some(([], [.Any([value.clone()])])) } }
+                .None
+            }
+            "Set" => .Some((if m.args.len() == 3 && m.args[2] is .Any(held) { d.set(m.text(1), held[0]) } else { [] }, []))
+            _ => .None
+        }
+        "org.kde.StatusNotifierItem" => match m.member {
+            "Activate" => .Some(([.ToggleWindow], []))
+            "SecondaryActivate" => .Some(([.TogglePlay], []))
+            "Scroll" => .Some(([.VolumeBy(if m.int(0) > 0 { 5 } else { -5 })], []))
+            "ContextMenu" => .Some(([], []))
+            _ => .None
+        }
+        "com.canonical.dbusmenu" => match m.member {
+            "GetLayout" => .Some(([], tray_rows()))
+            "GetGroupProperties" => .Some(([], [.List { of: "(ia{sv})", items: [Arg.Struct([.Int(id), .Dict(tray_row(id))]) for id in 0i32..6i32] }]))
+            "GetProperty" => {
+                for (name, value) in tray_row(m.int(0).to_i32()) { if name == m.text(1) { return .Some(([], [.Any([value.clone()])])) } }
+                .None
+            }
+            "Event" => .Some((if m.text(1) == "clicked" { tray_click(m.int(0)) } else { [] }, []))
+            "EventGroup" => .Some((clicks(m), [.List { of: "i", items: [] }]))
+            "AboutToShow" => .Some(([], [.Flag(false)]))
+            "AboutToShowGroup" => .Some(([], [.List { of: "i", items: [] }, .List { of: "i", items: [] }]))
+            _ => .None
+        }
+        "org.freedesktop.DBus.Introspectable" => .Some(([], [text(described(m.path))]))
+        "org.freedesktop.DBus.Peer" => if m.member == "Ping" { .Some(([], [])) } else { .None }
+        _ => .None
+    }
+}
+
+fn clicks(m: Message) -> Vec<Msg> {
+    let out: Vec<Msg> = []
+    if m.args.len() > 0 { if m.args[0] is .List { items, .. } { for event in items {
+        if event is .Struct(parts) { if parts.len() > 1 && parts[0] is .Int(id) && parts[1] == Arg.Text("clicked") { for click in tray_click(id.to_i64()) { out.push(click.clone()) } } }
+    } } }
+    out
+}
+
+fn Desk.set(d: Desk, name: str, value: Arg) -> Vec<Msg> {
+    match value {
+        .Real(x) => if name == "Volume" { [.DropVolume(clamp(x.to_f32(), 0.0, 1.0))] } else { [] }
+        .Flag(on) => if name == "Shuffle" && on != d.shuffle { [.ToggleShuffle] } else { [] }
+        .Text(to) => {
+            if name != "LoopStatus" { return [] }
+            // The app's own button goes round these in order.
+            let place: u64 = match to { "Playlist" => 1, "Track" => 2, _ => 0 }
+            let now: u64 = match d.repeat { .Off => 0, .All => 1, .One => 2 }
+            [Msg.CycleRepeat for _i in 0..(place + 3 - now) % 3]
+        }
+        _ => []
+    }
+}
+
+/// What is at `path`, for tools that ask before they call.
+fn described(path: str) -> str {
+    let start = "<!DOCTYPE node PUBLIC \"-//freedesktop//DTD D-BUS Object Introspection 1.0//EN\" \"http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd\"><node>"
+    let properties = "<interface name=\"org.freedesktop.DBus.Properties\"><method name=\"Get\"><arg type=\"s\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/><arg type=\"v\" direction=\"out\"/></method><method name=\"GetAll\"><arg type=\"s\" direction=\"in\"/><arg type=\"a{sv}\" direction=\"out\"/></method><method name=\"Set\"><arg type=\"s\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/><arg type=\"v\" direction=\"in\"/></method></interface>"
+    let (ifaces, calls): (Vec<str>, str) = match path {
+        "/org/mpris/MediaPlayer2" => ([MEDIA, PLAYER], "Next Previous PlayPause Play Pause Stop")
+        "/StatusNotifierItem" => ([TRAY], "")
+        "/Menu" => ([TRAY_MENU], "")
+        _ => ([], "")
+    }
+    let out = start
+    if ifaces.len() > 0 { out.push(properties) }
+    for iface in ifaces {
+        out.push("<interface name=\"${iface}\">")
+        for (name, value) in (Desk {}).properties(iface, 0) {
+            out.push(
+                "<property name=\"${name}\" type=\"${signature(value)}\" access=\"${if name == "Volume" || name == "Shuffle" || name == "LoopStatus" { "readwrite" } else { "read" }}\"/>"
+            )
+        }
+        if iface == MEDIA { out.push("<method name=\"Raise\"/><method name=\"Quit\"/>") }
+        if iface == PLAYER {
+            for name in std.text.split(calls, " ") { out.push("<method name=\"${name}\"/>") }
+            out.push(
+                "<method name=\"Seek\"><arg type=\"x\" direction=\"in\"/></method><method name=\"SetPosition\"><arg type=\"o\" direction=\"in\"/><arg type=\"x\" direction=\"in\"/></method><signal name=\"Seeked\"><arg type=\"x\"/></signal>"
+            )
+        }
+        if iface == TRAY { out.push("<method name=\"Activate\"><arg type=\"i\" direction=\"in\"/><arg type=\"i\" direction=\"in\"/></method>") }
+        out.push("</interface>")
+    }
+    out.push("</node>")
+    out
+}
+
+/// Asks a Timbre Blood that is already running to show its window. False when none is.
+pub fn wake_other() -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix } {
+    let bus = try { Bus.open(bus_path())? } catch { _ => return false }
+    let woken = try {
+        let there = bus.ask(Message { kind: .Call, path: "/org/freedesktop/DBus", iface: BUS, member: "NameHasOwner", to: BUS, args: [text(RUNNING)] })?
+        if there.args.len() == 1 && there.args[0] == Arg.Flag(true) {
+            let answer = bus.ask(Message { kind: .Call, path: "/org/mpris/MediaPlayer2", iface: MEDIA, member: "Raise", to: RUNNING })?
+            answer.kind is .Reply
+        } else { false }
+    } catch { _ => false }
+    bus.close()
+    woken
+}
+
+/// Connects to the desktop's bus, if there is one, for `desktop_worker`. Only the main thread can.
+/// Returns what wakes the worker once there is something for it in `desks`.
+pub fn open_bus(buses: std.sync.Channel<Bus>) -> Option<std.sys.Waker> needs { std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix } {
+    let bus = try { Bus.open(bus_path())? } catch { _ => return .None }
+    let waker = try { bus.waker()? } catch {
+        _ => {
+            bus.close()
+            return .None
+        }
+    }
+    match move buses.send(move bus) { .Ok(_) => {}, .Err(error) => match move error { .Full { item } | .Closed { item } => item.close() } }
+    .Some(move waker)
+}
+
+/// Tells the desktop what plays, and the app what the desktop asks for, until `desks` closes.
+/// The connection comes in `buses`, as a worker can't be given one directly.
+pub fn desktop_worker(buses: std.sync.Channel<Bus>, desks: std.sync.Channel<Desk>, events: std.sync.Channel<Event>) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    if buses.try_recv() is .Ok(bus) {
+        let desk = Desk {}
+        try { serve(mut bus, mut desk, desks, events)? } catch { std.sys.IoError { .. } => {} }
+        bus.close()
+    }
+    let _ = events.send(.Say(.Tray(false)))
+}
+
+fn to_bus(member: str, move args: Vec<Arg>) -> Message { Message { kind: .Call, path: "/org/freedesktop/DBus", iface: BUS, member: member.clone(), to: BUS, args: move args } }
+
+/// Has the tray show this app, if there is a tray.
+fn enter_tray(mut bus: Bus) -> u32 needs { std.sys.Net } fails { std.sys.IoError } {
+    let name = bus.name.clone()
+    bus.send(Message { kind: .Call, path: "/StatusNotifierWatcher", iface: WATCHER, member: "RegisterStatusNotifierItem", to: WATCHER, args: [.Text(move name)] })?
+}
+
+fn serve(mut bus: Bus, mut desk: Desk, desks: std.sync.Channel<Desk>, events: std.sync.Channel<Event>) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    // 4: don't wait in line for the name.
+    let _ = bus.ask(to_bus("RequestName", [text(RUNNING), .Count(4u32)]))?
+    let _ = bus.send(to_bus("AddMatch", [text("type='signal',sender='${BUS}',member='NameOwnerChanged',arg0='${WATCHER}'")]))?
+    let entering = enter_tray(mut bus)?
+    while !desks.is_closed() {
+        loop {
+            let next = match desks.try_recv() { .Ok(next) => next.clone(), .Err(_) => break }
+            let (changed, moved) = next.differs(desk)
+            desk = move next
+            let wall = std.sys.Clock.wall().ns / 1_000_000
+            if changed {
+                let news = [(name.clone(), value.clone()) for (name, value) in desk.properties(PLAYER, wall) if name != "Position"]
+                let _ = bus.send(Message { kind: .Signal, path: "/org/mpris/MediaPlayer2", iface: PROPERTIES, member: "PropertiesChanged", args: [text(PLAYER), .Dict(move news), .Texts([])] })?
+                let _ = bus.send(Message { kind: .Signal, path: "/StatusNotifierItem", iface: TRAY, member: "NewToolTip" })?
+            }
+            if moved { let _ = bus.send(Message { kind: .Signal, path: "/org/mpris/MediaPlayer2", iface: PLAYER, member: "Seeked", args: [.Long(desk.position(wall).to_i64() * 1000)] })? }
+        }
+        let .Some(m) = bus.next(.None)? else { continue }
+        match m.kind {
+            .Reply | .Error => if m.answers == entering { let _ = events.send(.Say(.Tray(m.kind is .Reply))) }
+            .Signal => {
+                if m.member == "NameOwnerChanged" && m.text(0) == WATCHER {
+                    if m.text(2).len() > 0 { entering = enter_tray(mut bus)? } else { let _ = events.send(.Say(.Tray(false))) }
+                }
+            }
+            .Call => {
+                let answer = desk.answer(m, std.sys.Clock.wall().ns / 1_000_000)
+                let reply = Message { kind: if answer is .Some(_) { .Reply } else { .Error }, answers: m.serial, to: m.from.clone() }
+                if move answer is .Some((asked, args)) {
+                    reply.args = move args
+                    for msg in asked { let _ = events.send(.Say(msg.clone())) }
+                } else { reply.error = "org.freedesktop.DBus.Error.UnknownMethod" }
+                let _ = bus.send(move reply)?
+            }
+        }
+    }
+}

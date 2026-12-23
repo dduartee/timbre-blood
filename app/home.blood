@@ -1,0 +1,150 @@
+/// The home page: shelves the user can pin, hide and reorder.
+namespace timbre
+
+/// How many cards the music tab starts with.
+const QUICK: u64 = 8
+const CARD_GAP: f32 = 14.0
+
+/// How many cards are side by side on the music and podcast tabs.
+fn State.home_columns(s: State) -> u64 { if s.show_queue { 5 } else { 7 } }
+
+/// Which cards of a shelf show: from `first`, which can go up to `most`, `fits` whole ones and part of another.
+@derive(Copy) struct ShelfView { side: f32, first: u64, fits: u64, most: u64 }
+
+fn State.shelf_view(s: State, title: str, n: u64) -> ShelfView {
+    let side: f32 = if s.inner() >= 1000.0 { 156.0 } else { 118.0 }
+    let fits = ((s.inner() + CARD_GAP) / (side + CARD_GAP)).to_u64()
+    let most = if n > fits { n - fits } else { 0 }
+    ShelfView { side, first: up_to((s.steps.lookup_str(title) ?? 0).to_u64(), most), fits, most }
+}
+
+fn home_page(s: State, mut v: ui.View<Msg>) {
+    v.scroll(s.page_key(), page_box(60.0, 24.0)) { mut v =>
+        v.row("pills", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            for (i, name) in [(0u64, "All"), (1u64, "Music"), (2u64, "Podcasts")] { pill(s, mut v, name, i == s.tab, .Tab(i)) }
+            v.space()
+            if s.tab == 0 { tool_opener(s, mut v, "Customize", "sliders", "Customize feed", .HomeFeed) }
+        }
+        match s.tab {
+            0 => home_all(s, mut v)
+            1 => home_music(s, mut v)
+            _ => home_podcasts(s, mut v)
+        }
+    }
+}
+
+fn home_all(s: State, mut v: ui.View<Msg>) {
+    if s.prefs.pins.len() > 0 { shelf_cards(s, mut v, "Pinned", s.prefs.pins.view_of(), .None, "") }
+    for pref in s.shelves() {
+        if pref.hidden { continue }
+        let title = pref.shelf.title()
+        let of = Option<ShelfPref>.Some(pref.clone())
+        match pref.shelf {
+            .Recent => shelf_cards(s, mut v, title, s.recent.view_of(), of, "")
+            .New => shelf_cards(s, mut v, title, s.fresh.view_of(), of, if s.artists.len() > 0 && !s.failed { "Loading new releases…" } else { "" })
+            .Repeat => shelf_tracks(s, mut v, title, s.month.view_of(), .Repeat, of)
+            .Artists => shelf_cards(s, mut v, title, s.artists.view_of(), of, "")
+            .Playlists => shelf_cards(s, mut v, title, s.playlists.view_of(), of, "")
+            .Albums => shelf_cards(s, mut v, title, s.albums.view_of(), of, "")
+            .Latest => shelf_tracks(s, mut v, title, s.latest.view_of(), .Latest, of)
+        }
+    }
+}
+
+fn shelf_cards(s: State, mut v: ui.View<Msg>, title: str, cards: [Card], of: Option<ShelfPref>, wait: str) {
+    if cards.len == 0 && wait.len() == 0 { return }
+    shelf(s, mut v, title, cards.len, of, wait) { mut v, i, side => card(s, mut v, i, cards[i], side, Tile {}) }
+}
+
+fn shelf_tracks(s: State, mut v: ui.View<Msg>, title: str, tracks: [Track], rows: Rows, of: Option<ShelfPref>) {
+    if tracks.len == 0 { return }
+    shelf(s, mut v, title, tracks.len, of, "") { mut v, i, side => track_card(s, mut v, i, tracks[i], rows, side) }
+}
+
+/// A row of `n` cards the arrows move along, a screenful at a time. `draw` draws card `i`.
+fn shelf(s: State, mut v: ui.View<Msg>, title: str, n: u64, of: Option<ShelfPref>, wait: str, draw: |mut ui.View<Msg>, u64, f32| -> ()) {
+    let view = s.shelf_view(title, n)
+    let (fits, most) = (view.fits.to_i64(), view.most.to_i64())
+    v.col(title, ui.Box { gap: 10.0 }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed(28.0), gap: 4.0, align: .Center }) { mut v =>
+            if of is .Some(pref) && pref.pinned { icon(s, mut v, "pin", "pin", .Accent, 14.0) }
+            line(mut v, "title", title, s.strong(17.5))
+            for (label, glyph, by, on) in [("Previous", "arrow-left", 0 - fits, view.first > 0), ("Next", "arrow-right", fits, view.first < view.most)] {
+                v.row(label, ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), style: v.style(ui.Style { opacity: if on { 1.0 } else { 0.28 } }) }) { mut v =>
+                    icon_button(s, mut v, label, glyph, .Secondary, 28.0, 14.0, .Step { name: title.clone(), by, most })
+                }
+            }
+            if of is .Some(pref) { icon_opener(s, mut v, "More", "more", .Secondary, 28.0, 16.0, .Shelf(pref.shelf)) }
+        }
+        if n == 0 { v.text("wait", wait, v.style(s.plain(13.0))) }
+        v.row("cards", ui.Box { gap: CARD_GAP, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            for i in view.first..up_to(view.first + view.fits + 1, n) { draw(mut v, i, view.side) }
+        }
+    }
+}
+
+fn home_music(s: State, mut v: ui.View<Msg>) {
+    let p = s.theme
+    let quick: Vec<Card> = [c.clone() for c in s.recent[0..up_to(s.recent.len(), QUICK)]]
+    let columns: u64 = if s.show_queue { 2 } else { 4 }
+    let width = (s.inner() - 10.0 * (columns - 1).to_f32()) / columns.to_f32()
+    if quick.len() > 0 {
+        v.col("quick", ui.Box { gap: 10.0 }) { mut v =>
+            for row in 0..(quick.len() + columns - 1) / columns {
+                v.row_ix(row, ui.Box { gap: 10.0 }) { mut v =>
+                    for i in row * columns..up_to(quick.len(), (row + 1) * columns) {
+                        let c = quick[i]
+                        v.row_ix(
+                            i,
+                            ui.Box {
+                                w: .Fixed(width), h: .Fixed(52.0), gap: 12.0, align: .Center, pad: ui.Insets { right: 10.0 }
+                                style: v.style(ui.Style {
+                                    radius: 6.0, clip_children: true, bg: .Some(p.surface), hover_bg: .Some(p.hover)
+                                })
+                            }
+                        ) { mut v =>
+                            v.on_click(.Go(.Open(c.clone())))
+                            card_cover(s, mut v, c, 52.0, 0.0, false)
+                            line(mut v, "title", c.title, type(13.0, SEMIBOLD, if s.plays(c) { p.accent } else { p.text }))
+                        }
+                        v.on_input { move e => right_click(e, .Card(c.clone())) }
+                    }
+                }
+            }
+        }
+    }
+    let across = s.home_columns()
+    for (title, cards, all) in [("Your Playlists", s.playlists.view_of(), Kind.Playlist), ("Saved Albums", s.albums.view_of(), Kind.Album)] {
+        if cards.len == 0 { continue }
+        v.col(title, ui.Box { gap: 14.0 }) { mut v =>
+            heading_more(s, mut v, "title", title, 17.5, "See all", .Go(.Shelf(all)))
+            card_grid(s, mut v, "grid", cards[0..up_to(cards.len, across * 2)], across, s.inner(), 14.0, 18.0, Tile { deck: all is .Playlist })
+        }
+    }
+    if quick.len() + s.playlists.len() + s.albums.len() == 0 { v.text("none", "Nothing in your library yet", v.style(s.plain(14.0))) }
+}
+
+fn home_podcasts(s: State, mut v: ui.View<Msg>) {
+    if s.shows.len() == 0 {
+        v.col("none", ui.Box { gap: 14.0, align: .Center, pad: ui.Insets { top: 110.0 } }) { mut v =>
+            icon(s, mut v, "icon", "podcasts", .Secondary, 40.0)
+            v.text("text", "No followed podcasts yet", v.style(s.strong(17.0)))
+            pill(s, mut v, "Browse Podcasts", false, .Go(.Shelf(.Show)))
+        }
+        return
+    }
+    let across = s.home_columns()
+    if s.latest.len() > 0 {
+        v.col("latest", ui.Box { gap: 14.0 }) { mut v =>
+            heading(s, mut v, "title", "Latest Episodes", 17.5)
+            let side = (s.inner() - 14.0 * (across - 1).to_f32()) / across.to_f32()
+            for row in 0..(up_to(s.latest.len(), across * 2) + across - 1) / across {
+                v.row_ix(row, ui.Box { gap: 14.0 }) { mut v => for i in row * across..up_to(s.latest.len(), (row + 1) * across) { track_card(s, mut v, i, s.latest[i], .Latest, side) } }
+            }
+        }
+    }
+    v.col("shows", ui.Box { gap: 14.0 }) { mut v =>
+        heading(s, mut v, "title", "Your Shows", 17.5)
+        card_grid(s, mut v, "grid", s.shows.view_of(), across, s.inner(), 14.0, 18.0, Tile { badge: true })
+    }
+}

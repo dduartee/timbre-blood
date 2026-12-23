@@ -1,0 +1,507 @@
+/// The player as a person uses it: what each control does, and what is asked of Spotify and Deezer.
+namespace timbre.player_tests
+
+/// With no account connected.
+fn guest() -> timbre.State {
+    let s = timbre.State { theme: timbre.Palette.parse(""), desktop: timbre.Palette.parse(""), prefs: timbre.Prefs.read("") }
+    send(mut s, .Clock(1_000_000_000))
+    send(mut s, .Session(.SignedOut))
+    s
+}
+
+fn send(mut s: timbre.State, move msg: timbre.Msg) {
+    let cmds = ui.Cmds<timbre.Msg>.new()
+    timbre.update(mut s, move msg, mut cmds)
+}
+
+fn playing(s: timbre.State) -> str { if s.now.track is .Some(t) { t.title.clone() } else { "" } }
+
+test "back and forward go through the pages that were opened" {
+    let s = away()
+    let list = timbre.Card { kind: .Playlist, id: "p", title: "Mine" }
+    send(mut s, .Go(.Open(list.clone())))
+    send(mut s, .Go(.Library))
+    send(mut s, .Back)
+    assert s.place == timbre.Place.Open(list.clone())
+    send(mut s, .Forward)
+    assert s.place == timbre.Place.Library
+}
+
+test "covers no page needs make room for new ones" {
+    let s = away()
+    send(mut s, .GotShelf { kind: .Playlist, cards: [timbre.Card { kind: .Playlist, id: "${i}", title: "List", cover: "new${i}" } for i in 0..9u64] })
+    let needed = s.wanted.clone()
+    assert needed.len() == 9
+    let picture = timbre.Cover { image: ui.ImageId { raw: 1 }, ratio: 1.0, tones: timbre.Tones {} }
+    for url in needed { send(mut s, .GotCover { url: url.clone(), cover: picture }) }
+    for i in 0..400u64 { send(mut s, .GotCover { url: "old${i}", cover: picture }) }
+    assert s.forget_covers().len() > 300 && s.covers.len() < 100
+    for url in needed { assert s.covers.contains(url) }
+}
+
+fn answers(routes: Vec<(str, str)>) -> http.ClientStubConfig {
+    let config = http.ClientStubConfig.empty()
+    for (path, body) in routes {
+        config.routes.push(http.StubRoute.text(.Get, .Url { url: "https://api.spotify.com/v1${path}" }, 200, body))
+    }
+    config
+}
+
+fn signed_in() -> timbre.Account {
+    timbre.Account { file: "/tokens.json", tokens: .Some(timbre.Tokens { access_token: "token", refresh_token: "again", expires: 9_000_000_000 }) }
+}
+
+test "the home page asks for the covers near the screen, not for the whole library's" {
+    let s = away()
+    send(mut s, .GotShelf { kind: .Playlist, cards: [timbre.Card { kind: .Playlist, id: "${i}", title: "List", cover: "c${i}" } for i in 0..300u64] })
+    assert s.wanted.contains("c0") && s.wanted.len() < 40
+    send(mut s, .Step { name: "Your Playlists", by: 200, most: 290 })
+    assert s.wanted.contains("c200") && !s.wanted.contains("c0") && s.wanted.len() < 40
+}
+
+test "the app has nothing to wake up for until something is due" {
+    let s = guest()
+    send(mut s, .Clock(60 * timbre.SECOND))
+    assert s.next_due() is .None
+
+    // A message goes away by itself.
+    send(mut s, .Said("Saved"))
+    assert s.next_due() == Option.Some(64 * timbre.SECOND)
+    send(mut s, .Clock(64 * timbre.SECOND))
+    assert s.next_due() is .None
+
+    // A song moves on with each second, but nobody sees that of a hidden window.
+    let here = away()
+    here.tile_ns = .None
+    send(mut here, .GotSpeaker(timbre.Speaker { phase: .Ready, active: true }))
+    send(mut here, .Clock(60 * timbre.SECOND))
+    send(mut here, .GotLocal(timbre.Playback { track: .Some(song("spotify:track:1", "One")), playing: true, ms: 1400, device: timbre.HERE }))
+    assert here.next_due() == Option.Some(60 * timbre.SECOND + 600_000_000)
+    here.hidden = true
+    assert here.next_due() is .None
+}
+
+test "a playlist's songs are read from every page, leaving out what is gone" {
+    let first = r#"{"items":[{"item":{"uri":"spotify:track:1","name":"One","duration_ms":1000,"artists":[{"id":"a","name":"Ada"}]}},{"item":null}],"next":"more"}"#
+    let second = r#"{"items":[{"track":{"uri":"spotify:track:2","name":"Two","duration_ms":2000,"artists":[{"id":"a","name":"Ada"},{"id":"b","name":"Bo"}]}}],"next":null}"#
+    provide { std.sys.Host, http.Client.Stub(answers([("/playlists/p/items?limit=50&offset=0", first), ("/playlists/p/items?limit=50&offset=50", second)])) } {
+        let account = signed_in()
+        let tracks = timbre.load_tracks(mut account, timbre.Card { kind: .Playlist, id: "p", title: "Mine" })?
+        assert [t.title.clone() for t in tracks] == ["One", "Two"]
+        assert tracks[1].artist == "Ada, Bo"
+    }
+}
+
+test "what Spotify is playing is read, and silence is no song" {
+    let body = r#"{"device":{"id":"d","type":"Computer","name":"Desk","volume_percent":40},"is_playing":true,"progress_ms":5000,"shuffle_state":true,"repeat_state":"context","item":{"uri":"spotify:track:1","name":"One","duration_ms":9000,"artists":[]}}"#
+    provide { std.sys.Host, http.Client.Stub(answers([("/me/player?additional_types=track,episode", body)])) } {
+        let account = signed_in()
+        let now = timbre.load_playback(mut account)?
+        assert now.playing && now.shuffle && now.volume == 40 && now.ms == 5000 && now.device == "Desk"
+        assert now.repeat == timbre.Repeat.All
+    }
+}
+
+test "only the answer to this sign-in is taken" {
+    let request = "GET /callback?code=abc&state=mine HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+    assert timbre.callback_code(request, "mine") == .Some("abc")
+    assert timbre.callback_code(request, "other") is .None
+}
+
+test "the sign-in page is asked for with each field on its own" {
+    // The verifier and challenge are RFC 7636's example.
+    let url = timbre.authorize_url("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", "mine")
+    let query = url[url.find("?")? + 1..url.len()]
+    assert std.url.query_param(query, "response_type")? == "code"
+    assert std.url.query_param(query, "redirect_uri")? == "http://127.0.0.1:8888/callback"
+    assert std.url.query_param(query, "state")? == "mine"
+    assert std.url.query_param(query, "scope")?.contains("user-modify-playback-state")
+    assert std.url.query_param(query, "code_challenge_method")? == "S256"
+    assert std.url.query_param(query, "code_challenge")? == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+}
+
+test "searching Spotify sends what was typed apart from the rest" {
+    let body = r#"{"tracks":{"items":[{"uri":"spotify:track:1","name":"One","duration_ms":1000,"artists":[]}],"next":null}}"#
+    provide { std.sys.Host, http.Client.Stub(answers([("/search?type=track,artist,album,playlist&limit=10&offset=0&q=new+day", body)])) } {
+        let account = signed_in()
+        assert timbre.search(mut account, "new day")?.tracks.len() == 1
+    }
+}
+
+test "lyrics are looked up by artist, song, album and length" {
+    let config = http.ClientStubConfig.empty()
+    let target = "/api/get?artist_name=Ada&track_name=New+Day&album_name=Dawn&duration=9"
+    config.routes.push(http.StubRoute.text(.Get, .Target { target }, 200, r#"{"syncedLyrics":"[00:01.00]One","plainLyrics":null}"#))
+    provide { http.Client.Stub(move config) } {
+        assert timbre.find_lyrics(timbre.Track { uri: "spotify:track:1", title: "New Day", artist: "Ada, Bo", album: "Dawn", ms: 9000, cover: "" }) is .Synced(_)
+    }
+}
+
+/// Signed in, with this computer set up to play.
+fn here() -> timbre.State {
+    let s = guest()
+    send(mut s, .Session(.Ready))
+    send(mut s, .GotSpeaker(timbre.Speaker { phase: .Ready }))
+    s.jobs = []
+    s.sound = []
+    s
+}
+
+fn song(uri: str, title: str) -> timbre.Track { timbre.Track { uri: uri.clone(), title: title.clone(), artist: "Ada", album: "Dawn", cover: "", ms: 9000 } }
+
+test "picking a song plays it on this computer unless another device is in use" {
+    let s = here()
+    send(mut s, .Play { list: [song("spotify:track:1", "One")], at: 0, context: "spotify:album:a" })
+    assert s.sound.any({ j => j is .Activate })
+    assert s.jobs.any({ j => if j is .Play { here, .. } { here } else { false } })
+
+    let away = here()
+    away.now.device = "Kitchen"
+    send(mut away, .Play { list: [song("spotify:track:1", "One")], at: 0, context: "spotify:album:a" })
+    assert away.sound.len() == 0
+    assert away.jobs.any({ j => if j is .Play { here, .. } { !here } else { false } })
+}
+
+test "controls go to this computer's player while it plays, and Spotify isn't asked what does" {
+    let s = here()
+    send(mut s, .GotSpeaker(timbre.Speaker { phase: .Ready, active: true }))
+    send(mut s, .GotLocal(timbre.Playback { track: .Some(song("spotify:track:1", "One")), playing: true, device: timbre.HERE }))
+    s.jobs = []
+    send(mut s, .TogglePlay)
+    send(mut s, .Skip { forward: true })
+    send(mut s, .Clock(60 * timbre.SECOND))
+    assert s.sound.len() == 2 && s.sound[0] is .Resume(false) && s.sound[1] is .Skip { forward: true }
+    assert !s.jobs.any({ j => timbre.is_control(j) })
+}
+
+test "the song before doesn't come back while the one just picked is starting" {
+    let s = here()
+    send(mut s, .GotSpeaker(timbre.Speaker { phase: .Ready, active: true }))
+    send(mut s, .GotLocal(timbre.Playback { track: .Some(song("spotify:track:1", "One")), playing: true }))
+    send(mut s, .Play { list: [song("spotify:track:2", "Two")], at: 0, context: "" })
+    send(mut s, .GotLocal(timbre.Playback { track: .Some(song("spotify:track:1", "One")), playing: true }))
+    assert playing(s) == "Two"
+    send(mut s, .GotLocal(timbre.Playback { track: .Some(song("spotify:track:2", "Two")), playing: true }))
+    send(mut s, .GotLocal(timbre.Playback { track: .Some(song("spotify:track:3", "Three")), playing: true }))
+    assert playing(s) == "Three"
+}
+
+/// A song as Soloist describes one.
+const ITEM: str = r#"{"uri":"spotify:track:1","entity_type":"track","decorations":{"identity":{"name":"One"},"visual_identity":{"cover":[{"url":"small.jpg","size":"small"},{"url":"mid.jpg","size":"default"},{"url":"big.jpg","size":"large"}]},"parent":{"entity":{"uri":"spotify:album:a","decorations":{"identity":{"name":"Dawn"}}}},"creators":[{"entity":{"decorations":{"identity":{"name":"Ada"}}}},{"entity":{"decorations":{"identity":{"name":"Bo"}}}}],"playback":{"duration_ms":205026}}}"#
+
+test "what this computer plays is put together from what its player says" {
+    let h = timbre.Heard {}
+    let first = h.take("{\"type\":\"auth_state\",\"logged_in\":true,\"is_active\":false}", 1000)
+    assert first.len() == 1 && first[0] is .GotSpeaker(on) && on.phase is .Ready && !on.active
+
+    let state = "{\"type\":\"playback_state\",\"status\":\"playing\",\"item\":${ITEM},\"audio_quality\":null,\"position\":{\"position_ms\":7000,\"timestamp_ms\":100000,\"speed\":1},\"volume\":80,\"is_active\":true,\"options\":{\"shuffle\":true,\"repeat\":\"context\"}}"
+    let said = h.take(state, 102_000)
+    assert said.len() == 2 && said[0] is .GotSpeaker(on) && on.active
+    let .GotLocal(now) = said[1] else { fail std.NotFound {} }
+    let .Some(track) = now.track else { fail std.NotFound {} }
+    assert track.title == "One" && track.artist == "Ada, Bo" && track.album == "Dawn" && track.cover == "mid.jpg" && track.ms == 205_026
+    assert now.playing && now.ms == 9000 && now.volume == 80 && now.shuffle && now.repeat == timbre.Repeat.All
+
+    // Pausing without a position leaves the song where it had got to.
+    let paused = h.take("{\"type\":\"playback_changed\",\"status\":\"paused\"}", 105_000)
+    assert paused[0] is .GotLocal(now) && !now.playing && now.ms == 12_000
+
+    let queue = h.take("{\"type\":\"queue_changed\",\"upcoming\":[{\"uid\":\"x\",\"item\":${ITEM}}]}", 105_000)
+    assert queue[0] is .GotQueue(tracks) && tracks.len() == 1
+
+    let gone = h.take("{\"type\":\"device_changed\",\"is_active\":false}", 106_000)
+    assert gone.len() == 1 && gone[0] is .GotSpeaker(off) && !off.active
+}
+
+test "a song Spotify won't start on this computer is given to its player" {
+    let routes = answers([("/me/player/devices", r#"{"devices":[{"id":"d","type":"Speaker","name":"Timbre Blood"}]}"#)])
+    routes.routes.push(http.StubRoute.text(.Put, .Url { url: "https://api.spotify.com/v1/me/player/play?device_id=d" }, 404, "{}"))
+    provide { std.sys.Host, http.Client.Stub(move routes) } {
+        let account = signed_in()
+        assert !timbre.play_here(mut account, "{}")?
+    }
+}
+
+test "a sign-in that Spotify ended early is renewed, and the request sent again" {
+    let config = answers([])
+    config.routes.push(http.StubRoute.text(.Post, .Url { url: "https://accounts.spotify.com/api/token" }, 200, r#"{"access_token":"new","refresh_token":"next","expires_in":3600}"#))
+    config.routes.push(http.StubRoute.text(.Get, .Url { url: "https://api.spotify.com/v1/me" }, 401, "{}"))
+    provide { std.sys.Host, http.Client.Stub(move config) } {
+        let dir = "/tmp/timbre-blood-tests/${std.sys.Clock.now()}"
+        std.sys.Fs.make_dir_all(dir)?
+        let account = signed_in()
+        account.file = "${dir}/tokens.json"
+        account.keep(timbre.Tokens { access_token: "old", refresh_token: "again", expires: 9_000_000_000 })
+        let ended = try {
+            let _ = timbre.load_me(mut account)?
+            false
+        } catch { timbre.ApiError.SignedOut => true, _ => false }
+        assert ended
+        let .Some(tokens) = account.tokens else { fail std.NotFound {} }
+        assert tokens.access_token == "new" && tokens.refresh_token == "next"
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "when Spotify has no device the song stays, paused" {
+    let s = away()
+    send(mut s, .Clock(60 * timbre.SECOND))
+    assert s.jobs.any({ j => j is .Sync })
+    send(mut s, .GotPlayback(timbre.Playback { track: .Some(song("spotify:track:1", "One")), playing: true, ms: 1000, device: "Kitchen" }))
+    send(mut s, .GotPlayback(timbre.Playback { track: .None }))
+    assert playing(s) == "One" && !s.now.playing && s.now.device == ""
+}
+
+test "a paused song is asked about less often" {
+    let s = away()
+    send(mut s, .Clock(60 * timbre.SECOND))
+    send(mut s, .GotPlayback(timbre.Playback { track: .Some(song("spotify:track:1", "One")), device: "Kitchen" }))
+    s.jobs = []
+    send(mut s, .Clock(65 * timbre.SECOND))
+    assert !s.jobs.any({ j => j is .Sync })
+    send(mut s, .Clock(71 * timbre.SECOND))
+    assert s.jobs.any({ j => j is .Sync })
+}
+
+/// Signed in, with nothing set up to play here.
+fn away() -> timbre.State {
+    let s = guest()
+    send(mut s, .Session(.Ready))
+    s.jobs = []
+    s
+}
+
+/// Lets a while pass from the second `from`, with an answer to each tile looked for. Returns those.
+fn tiles_looked_for(mut s: timbre.State, from: u64) -> Vec<u64> {
+    let asked: Vec<u64> = []
+    for i in 0..40u64 {
+        send(mut s, .Clock((from + 2 * i) * timbre.SECOND))
+        for job in std.mem.take(mut s.jobs) {
+            if job is .Tile(at) {
+                asked.push(at)
+                send(mut s, .GotTile { at, covers: ["hit", "cover${at}"] })
+            }
+        }
+    }
+    asked
+}
+
+test "each browse tile finds a cover of its own, once a week" {
+    let s = away()
+    s.day = 100
+    assert tiles_looked_for(mut s, 60).len() == timbre.BROWSE.len
+    for t in s.tiles { assert s.tiles.count({ o => o.cover == t.cover }) == 1 }
+
+    // They outlive the app.
+    let .Some(kept) = s.keep() else { fail std.NotFound {} }
+    let again = guest()
+    again.kept = timbre.Kept.read(kept.write())
+    send(mut again, .Session(.Ready))
+    again.day = 106
+    assert tiles_looked_for(mut again, 200).len() == 0
+    again.day = 107
+    assert tiles_looked_for(mut again, 300).len() == timbre.BROWSE.len
+}
+
+test "the app starts again where it was" {
+    let s = away()
+    let list = timbre.Card { kind: .Playlist, id: "p", title: "Mine", sub: "Me" }
+    send(mut s, .GotShelf { kind: .Playlist, cards: [list.clone()] })
+    send(mut s, .Go(.Open(list.clone())))
+    send(mut s, .GotTracks { of: list.clone(), full: list.clone(), tracks: [song("spotify:track:1", "One"), song("spotify:track:2", "Two")] })
+    send(mut s, .PlayRow { of: .Open, at: 1 })
+    send(mut s, .GotLiked { uris: ["spotify:track:2"], liked: [true] })
+    let .Some(kept) = s.keep() else { fail std.NotFound {} }
+
+    let again = guest()
+    again.kept = timbre.Kept.read(kept.write())
+    send(mut again, .Session(.Ready))
+    assert again.place is .Open(card) && card.id == "p" && again.listed.len() == 2
+    assert playing(again) == "Two" && !again.now.playing && again.liked.lookup_str("spotify:track:2") == .Some(true)
+    assert again.playlists.len() == 1
+}
+
+test "going back shows a page as it was left" {
+    let s = away()
+    let list = timbre.Card { kind: .Playlist, id: "p", title: "Mine" }
+    send(mut s, .Go(.Open(list.clone())))
+    send(mut s, .GotTracks { of: list.clone(), full: list.clone(), tracks: [song("spotify:track:1", "One"), song("spotify:track:2", "Two")] })
+    send(mut s, .FindText("two"))
+    send(mut s, .Go(.Settings))
+    send(mut s, .Back)
+    assert s.find == "two" && s.listed.len() == 1 && !s.loading
+}
+
+/// Presses on song `at` of the open queue, moves by `dy` and lets go.
+fn drag_queued(mut s: timbre.State, at: u64, dy: f32) fails { std.NotFound } {
+    let scene = ui.Scene.open<timbre.Msg>(4096, s.w, s.h)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let _ = scene.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, timbre.draw)
+    let keys = s.queue_keys()
+    let id = ui.Id.root()
+    for name in ["window", "app", "top", "queue", "inner", "rows", "list"] { id = id.child(name) }
+    for name in [keys[at].clone(), "row", "menu", "song"] { id = id.child(name) }
+    let .Some(row) = scene.rect_of(id) else { fail std.NotFound {} }
+    let (x, y) = (row.x + 150.0, row.y + 48.0)
+    for input in [ui.Input.Move { x, y }, .Down { x, y }, .Move { x, y: y + dy / 2.0 }, .Move { x, y: y + dy }, .Up { x, y: y + dy }] {
+        scene.input_with(mut s, input, timbre.draw, { mut s, move msg, move cmds =>
+            let c = move cmds
+            timbre.update(mut s, move msg, mut c)
+            c
+        })
+    }
+}
+
+test "a queue the user changed is played by the app, which tells Spotify the rest" {
+    let s = away()
+    send(mut s, .GotPlayback(timbre.Playback { track: .Some(song("spotify:track:0", "Zero")), playing: true, device: "Kitchen" }))
+    send(mut s, .GotQueue([song("spotify:track:1", "One"), song("spotify:track:2", "Two"), song("spotify:track:3", "Three")]))
+    s.w = 1180.0
+    s.h = 780.0
+    s.show_queue = true
+    drag_queued(mut s, 2, -200.0)?
+    send(mut s, .Unqueue(1))
+    assert s.own_queue && [t.title.clone() for t in s.queue] == ["Three", "Two"]
+    s.jobs = []
+    send(mut s, .Skip { forward: true })
+    assert playing(s) == "Three"
+    assert s.jobs.any({ j => if j is .Play { uri, rest, .. } { uri == "spotify:track:3" && rest == ["spotify:track:2"] } else { false } })
+}
+
+test "the settings file keeps folders, pins, order and looks, and a broken one is as on the first run" {
+    let p = timbre.Prefs.read("not json")
+    assert p.look == timbre.Look.Omarchy && p.sections.len() == 8 && p.shelves.len() == 7
+    p.look = .Daylight
+    p.lyric_size = 30.0
+    p.toggle_pin(timbre.Card { kind: .Album, id: "a", title: "Dawn" })
+    p.folders.push(timbre.Folder { id: "f", name: "Work", lists: ["p"] })
+    timbre.shift(mut p.sections, 0, 2)
+    assert timbre.Prefs.read(p.write()) == p
+}
+
+test "a playlist can be put in a folder, taken out, and the folder deleted" {
+    let s = away()
+    let list = timbre.Card { kind: .Playlist, id: "p", title: "Mine" }
+    send(mut s, .GotShelf { kind: .Playlist, cards: [list.clone()] })
+    send(mut s, .Popup(timbre.Menu { of: .Name(.Folder(.None)), x: 0.0, y: 0.0 }))
+    send(mut s, .NameText("Work"))
+    send(mut s, .Named)
+    let id = s.prefs.folders[0].id.clone()
+    send(mut s, .ToggleFolder { folder: id.clone(), card: list.clone() })
+    assert s.in_folder(id).len() == 1
+    send(mut s, .ToggleFolder { folder: id.clone(), card: list.clone() })
+    assert s.in_folder(id).len() == 0
+    send(mut s, .DeleteFolder(id))
+    assert s.prefs.folders.len() == 0
+}
+
+test "songs are added to every playlist marked, and to a new one" {
+    let s = away()
+    send(mut s, .GotShelf { kind: .Playlist, cards: [timbre.Card { kind: .Playlist, id: "p", title: "Mine" }, timbre.Card { kind: .Playlist, id: "q", title: "Other" }] })
+    send(mut s, .Popup(timbre.Menu { of: .AddTo([song("spotify:track:1", "One")]), x: 0.0, y: 0.0 }))
+    send(mut s, .PickList("p"))
+    send(mut s, .Making(true))
+    send(mut s, .MadeText("Fresh"))
+    s.jobs = []
+    send(mut s, .PickDone)
+    assert s.menu is .None
+    assert s.jobs.any({ j => if j is .AddTo { playlist, uris } { playlist.id == "p" && uris == ["spotify:track:1"] } else { false } })
+    assert s.jobs.any({ j => if j is .NewPlaylist { name, .. } { name == "Fresh" } else { false } })
+    assert !s.jobs.any({ j => if j is .AddTo { playlist, .. } { playlist.id == "q" } else { false } })
+}
+
+test "when a change to the library fails, what the library holds is asked for again" {
+    let s = away()
+    send(mut s, .GotPlayback(timbre.Playback { track: .Some(song("spotify:track:1", "One")), device: "Kitchen" }))
+    send(mut s, .Like([song("spotify:track:1", "One")]))
+    s.jobs = []
+    send(mut s, .Undone("no"))
+    assert s.jobs.any({ j => if j is .IsLiked(uris) { uris.contains("spotify:track:1") } else { false } })
+}
+
+test "lyrics are taken from the recording most like the song" {
+    let config = http.ClientStubConfig.empty()
+    config.routes.push(http.StubRoute.text(.Get, .Target { target: "/api/get?artist_name=Ada&track_name=Dawn&album_name=Dawn&duration=9" }, 404, "{}"))
+    config.routes.push(http.StubRoute.text(.Get, .Target { target: "/api/search?artist_name=Ada&track_name=Dawn" }, 200, r#"[{"syncedLyrics":"[00:01.00]Live","duration":60},{"syncedLyrics":"[offset:500]\n[00:01.00]Studio","duration":9}]"#))
+    provide { http.Client.Stub(move config) } {
+        let found = timbre.find_lyrics(song("spotify:track:1", "Dawn"))
+        assert found is .Synced(lines) && lines[0].text == "Studio" && lines[0].ms == 1500
+    }
+}
+
+test "without an account nothing plays or is saved, and the app offers to connect Spotify" {
+    let s = guest()
+    let track = song("deezer:track:1", "One")
+    send(mut s, .GotChart(timbre.Found { tracks: [track.clone()] }))
+    s.jobs = []
+    for msg in [timbre.Msg.PlayRow { of: .Chart, at: 0 }, .Enqueue([track.clone()]), .Like([track.clone()]), .TogglePlay] {
+        s.toast = ""
+        send(mut s, msg.clone())
+        assert s.toast.starts_with("Connect Spotify to") && s.inviting
+    }
+    assert s.now.track is .None && s.queue.len() == 0 && !s.likes(track)
+    assert s.jobs.len() == 0 && s.sound.len() == 0
+}
+
+test "without an account a menu holds only what works" {
+    let s = guest()
+    let track = timbre.Track { artists: [timbre.Ref { id: "dz:7", name: "Ada" }], ..song("deezer:track:1", "One") }
+    send(mut s, .Popup(timbre.Menu { of: .Track { track, from: .None, queued: .None }, x: 0.0, y: 0.0 }))
+    let .Some(menu) = s.menu else { fail std.NotFound {} }
+    let entries = s.entries(menu.of)
+    let labels: Vec<str> = []
+    for e in entries { if e is .Item { label, .. } { labels.push(label.clone()) } }
+    assert labels == ["Go to Artist", "Copy Deezer Link", "Open in Deezer"]
+    assert !(entries[0] is .Rule)
+}
+
+test "signing out leaves nothing of the account behind, and connecting nothing of Deezer" {
+    let s = away()
+    send(mut s, .GotShelf { kind: .Playlist, cards: [timbre.Card { kind: .Playlist, id: "p", title: "Mine" }] })
+    send(mut s, .GotPlayback(timbre.Playback { track: .Some(song("spotify:track:1", "One")), playing: true }))
+    send(mut s, .Go(.Library))
+    send(mut s, .Session(.SignedOut))
+    assert s.place == timbre.Place.Home && s.playlists.len() == 0 && s.now.track is .None && s.back.len() == 0
+    assert s.jobs.any({ j => j is .Chart })
+
+    send(mut s, .Query("new day"))
+    send(mut s, .GotFound { query: "new day", found: timbre.Found { tracks: [song("deezer:track:1", "New Day")] } })
+    send(mut s, .Session(.Ready))
+    assert s.query.len() == 0 && s.found.tracks.len() == 0
+}
+
+fn catalog(routes: Vec<(str, str)>) -> http.ClientStubConfig {
+    let config = http.ClientStubConfig.empty()
+    for (path, body) in routes { config.routes.push(http.StubRoute.text(.Get, .Url { url: "https://api.deezer.com${path}" }, 200, body)) }
+    config
+}
+
+test "an album from Deezer opens with its songs, each knowing its album and artists" {
+    let album = r#"{"id":5,"title":"Dawn","cover_big":"big.jpg","release_date":"2014-06-02","record_type":"ep","nb_tracks":1,"artist":{"id":7,"name":"Ada"}}"#
+    let songs = r#"{"data":[{"id":9,"title":"New Day","duration":205,"explicit_lyrics":true,"artist":{"id":7,"name":"Ada"},"contributors":[{"id":7,"name":"Ada"},{"id":8,"name":"Bo"}]}],"total":1}"#
+    provide { http.Client.Stub(catalog([("/album/5", album), ("/album/5/tracks?limit=200", songs)])) } {
+        let said = timbre.catalog_job(.Open(timbre.Card { kind: .Album, id: "dz:5", title: "Dawn" }))?
+        let .Some(.GotTracks { full, tracks, .. }) = said else { fail std.NotFound {} }
+        assert full.sub == "Ada" && full.year == "2014" && full.group == "single" && full.uri() == "deezer:album:5"
+        assert tracks[0].artist == "Ada, Bo" && tracks[0].ms == 205_000 && tracks[0].explicit && tracks[0].cover == "big.jpg"
+        assert tracks[0].album_card() is .Some(card) && card.id == "dz:5"
+        assert timbre.web_link(tracks[0].uri) == "https://www.deezer.com/track/9"
+    }
+}
+
+test "when Deezer answers with an error the page can be tried again" {
+    provide { http.Client.Stub(catalog([("/chart/0?limit=30", r#"{"error":{"type":"Exception","message":"Quota limit exceeded","code":4}}"#)])) } {
+        let failed = try {
+            let _ = timbre.catalog_job(.Chart)?
+            false
+        } catch { _ => true }
+        assert failed
+    }
+}
+
+// Needs `patches/http-connection-names-encoding.patch`: Deezer's longer answers all come this way.
+test "an answer that names its encoding as a connection header is read" {
+    let head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\nConnection: Transfer-Encoding\r\n\r\n"
+    assert http.parse_reply_head(head, false)?.framing is .Chunked
+}

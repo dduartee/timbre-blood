@@ -1,0 +1,118 @@
+/// What the search page offers before anything is typed.
+namespace timbre
+
+pub struct Category {
+    section: str
+    /// Also the name of its picture in `assets/browse`.
+    id: str
+    title: str
+    sub: str
+    ink: u32
+    query: str
+    /// What to look for playlists with, when `query` finds none.
+    playlists: str
+    kinds: str
+}
+
+/// The Go app's categories (`internal/music/browse.go`).
+pub const BROWSE: [Category; 31] = [
+    Category { section: "Discover", id: "new-releases", title: "New Releases", sub: "Albums released in the past two weeks", ink: 0xC81E5B, query: "tag:new", playlists: "", kinds: "album" },
+    Category { section: "Discover", id: "hidden-gems", title: "Hidden Gems", sub: "Albums among the least popular 10%", ink: 0x0F766E, query: "tag:hipster", playlists: "", kinds: "album" },
+    Category { section: "Discover", id: "2020s", title: "2020s", sub: "2020–2029", ink: 0x6D3BD9, query: "year:2020-2029", playlists: "2020s hits", kinds: "track,album" },
+    Category { section: "Discover", id: "2010s", title: "2010s", sub: "2010–2019", ink: 0x1D5FD1, query: "year:2010-2019", playlists: "2010s hits", kinds: "track,album" },
+    Category { section: "Discover", id: "2000s", title: "2000s", sub: "2000–2009", ink: 0x0B7285, query: "year:2000-2009", playlists: "2000s hits", kinds: "track,album" },
+    Category { section: "Discover", id: "90s", title: "90s", sub: "1990–1999", ink: 0xB4460F, query: "year:1990-1999", playlists: "90s hits", kinds: "track,album" },
+    Category { section: "Discover", id: "80s", title: "80s", sub: "1980–1989", ink: 0xA21CAF, query: "year:1980-1989", playlists: "80s hits", kinds: "track,album" },
+    Category { section: "Genres", id: "hip-hop", title: "Hip-Hop", sub: "", ink: 0xA84B08, query: "hip hop", playlists: "", kinds: "track,artist,album,playlist" },
+    Category { section: "Genres", id: "dancehall", title: "Dancehall", sub: "", ink: 0x15803D, query: "dancehall", playlists: "", kinds: "track,artist,album,playlist" },
+    Category { section: "Genres", id: "afrobeats", title: "Afrobeats", sub: "", ink: 0xC2410C, query: "afrobeats", playlists: "", kinds: "track,artist,album,playlist" },
+    Category { section: "Genres", id: "rnb", title: "R&B", sub: "", ink: 0x6D28D9, query: "genre:\"r&b\"", playlists: "r&b hits", kinds: "track,artist" },
+    Category { section: "Genres", id: "soul", title: "Soul", sub: "", ink: 0x9F1239, query: "genre:\"soul\"", playlists: "soul music", kinds: "track,artist" },
+    Category { section: "Genres", id: "electronic", title: "Electronic", sub: "", ink: 0x0E7490, query: "genre:\"electronic\"", playlists: "electronic music", kinds: "track,artist" },
+    Category { section: "Genres", id: "house", title: "House", sub: "", ink: 0x4338CA, query: "deep house", playlists: "", kinds: "track,artist,album,playlist" },
+    Category { section: "Genres", id: "reggae", title: "Reggae", sub: "", ink: 0x3F7A12, query: "genre:\"reggae\"", playlists: "reggae", kinds: "track,artist" },
+    Category { section: "Genres", id: "pop", title: "Pop", sub: "", ink: 0xD0246F, query: "genre:\"pop\"", playlists: "pop hits", kinds: "track,artist" },
+    Category { section: "Genres", id: "indie", title: "Indie", sub: "", ink: 0x8A5A34, query: "genre:\"indie\"", playlists: "indie rock", kinds: "track,artist" },
+    Category { section: "Genres", id: "rock", title: "Rock", sub: "", ink: 0xB91C1C, query: "genre:\"rock\"", playlists: "rock classics", kinds: "track,artist" },
+    Category { section: "Genres", id: "jazz", title: "Jazz", sub: "", ink: 0x1E5AA8, query: "genre:\"jazz\"", playlists: "smooth jazz", kinds: "track,artist" },
+    Category { section: "Genres", id: "lo-fi", title: "Lo-Fi", sub: "", ink: 0x5B5B9E, query: "lo-fi beats", playlists: "lofi hip hop", kinds: "track,artist,album" },
+    Category { section: "Genres", id: "funk", title: "Funk", sub: "", ink: 0xB51FC7, query: "classic funk", playlists: "", kinds: "track,artist,album,playlist" },
+    Category { section: "Genres", id: "metal", title: "Metal", sub: "", ink: 0x475569, query: "genre:\"metal\"", playlists: "heavy metal", kinds: "track,artist" },
+    Category { section: "Genres", id: "classical", title: "Classical", sub: "", ink: 0x7A5C1E, query: "genre:\"classical\"", playlists: "classical music", kinds: "track,artist" },
+    Category { section: "Mood & Activity", id: "chill", title: "Chill", sub: "", ink: 0x0F6E8C, query: "chill vibes", playlists: "", kinds: "track,playlist" },
+    Category { section: "Mood & Activity", id: "focus", title: "Focus", sub: "", ink: 0x3D5A80, query: "focus music", playlists: "", kinds: "track,playlist" },
+    Category { section: "Mood & Activity", id: "workout", title: "Workout", sub: "", ink: 0xC92A2A, query: "workout music", playlists: "", kinds: "track,playlist" },
+    Category { section: "Mood & Activity", id: "late-night", title: "Late Night", sub: "", ink: 0x3730A3, query: "late night vibes", playlists: "", kinds: "track,playlist" },
+    Category { section: "Mood & Activity", id: "party", title: "Party", sub: "", ink: 0xBE185D, query: "party hits", playlists: "", kinds: "track,playlist" },
+    Category { section: "Mood & Activity", id: "driving", title: "Driving", sub: "", ink: 0x9A3412, query: "road trip", playlists: "", kinds: "track,playlist" },
+    Category { section: "Mood & Activity", id: "acoustic", title: "Acoustic", sub: "", ink: 0x2F6F4F, query: "acoustic chill", playlists: "", kinds: "track,playlist" },
+    Category { section: "Mood & Activity", id: "sleep", title: "Sleep", sub: "", ink: 0x4C3A8C, query: "sleep music", playlists: "", kinds: "track,playlist" },
+]
+
+/// The tab a category opens on: albums, for those with nothing else.
+fn first_tab(c: Category) -> u64 { if c.kinds == "album" { 3 } else { 0 } }
+
+/// The cover on a category's tile, and the day it was found, counted from 1970. No cover means
+/// Spotify had none.
+@derive(std.Json) pub struct TileCover { id: str, cover: str, day: u64 }
+
+/// What a tile's cover is called among the covers: it is drawn tilted.
+pub const SLEEVED: str = "sleeve:"
+/// How many days a tile keeps its cover.
+const TILE_DAYS: u64 = 7
+/// How long to wait between two tiles, and after one that failed, so as not to ask Spotify too often.
+const TILE_PAUSE: u64 = SECOND
+const TILE_RETRY: u64 = 60 * SECOND
+
+/// The covers of what was found.
+pub fn Found.covers(f: Found) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in f.albums { if a.cover.len() > 0 { out.push(a.cover.clone()) } }
+    for t in f.tracks { if t.cover.len() > 0 { out.push(t.cover.clone()) } }
+    for p in f.playlists { if p.cover.len() > 0 { out.push(p.cover.clone()) } }
+    out
+}
+
+/// What the tile of `c` shows: a cover once there is one, and a drawing until then.
+fn State.tile_art(s: State, c: Category) -> str {
+    for t in s.tiles { if t.id == c.id && s.covers.contains("${SLEEVED}${t.cover}") { return "${SLEEVED}${t.cover}" } }
+    "browse:${c.id}"
+}
+
+/// Whether the category `at` has no cover yet, or an old one.
+fn State.tile_due(s: State, at: u64) -> bool { !s.tiles.any({ t => t.id == BROWSE[at].id && s.day < t.day + TILE_DAYS }) }
+
+/// The first category a cover is to be looked for.
+fn State.next_tile(s: State) -> Option<u64> {
+    if !(s.session is .Ready) { return .None }
+    for at in 0..BROWSE.len { if s.tile_due(at) { return .Some(at) } }
+    .None
+}
+
+/// Looks for the next tile's cover, one at a time.
+fn State.fill_tiles(mut s: State) {
+    if s.tile_ns is .Some(ns) && s.now_ns >= ns && s.next_tile() is .Some(at) {
+        s.tile_ns = .None
+        s.jobs.push(.Tile(at))
+    }
+}
+
+/// Gives the category `at` one of `covers`, if it can one that no other tile shows.
+fn State.keep_tile(mut s: State, at: u64, covers: [str]) {
+    let id = BROWSE[at].id
+    let cover = if covers.len() > 0 { covers[0].clone() } else { "" }
+    for url in covers {
+        if !s.tiles.any({ t => t.id != id && t.cover == url }) {
+            cover = url.clone()
+            break
+        }
+    }
+    for t in mut s.tiles {
+        if t.id == id {
+            t.day = s.day
+            if cover.len() > 0 { t.cover = move cover }
+            return
+        }
+    }
+    s.tiles.push(TileCover { id: id.clone(), cover: move cover, day: s.day })
+}

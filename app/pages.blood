@@ -1,0 +1,264 @@
+/// Which page shows, and what the pages are laid out with.
+namespace timbre
+
+fn page(s: State, mut v: ui.View<Msg>) {
+    if s.session is .Starting { return }
+    if s.artist() is .Some(artist) {
+        artist_page(s, artist, mut v)
+        return
+    }
+    if s.guest() && s.needs_account() is .Some(what) {
+        connect_page(s, what, mut v)
+        return
+    }
+    match s.place {
+        .Home => if s.guest() { guest_home(s, mut v) } else { home_page(s, mut v) }
+        .Library => library_page(s, mut v)
+        .Shelf(kind) => if kind is .Show { podcasts_page(s, mut v) } else if kind is .Folder { folders_page(s, mut v) } else { shelf_page(s, kind, mut v) }
+        .Open(card) => if card.kind is .Folder { folder_page(s, card, mut v) } else if s.lists_episodes() { episodes_page(s, card, mut v) } else { list_page(s, card, mut v) }
+        .Episode(track) => episode_page(s, track, mut v)
+        .Search => search_page(s, mut v)
+        .Browse(at) => browse_page(s, at, mut v)
+        .Song => song_page(s, mut v)
+        .Settings => settings_page(s, mut v)
+    }
+}
+
+/// A page that scrolls from under the top bar.
+fn State.page_key(s: State) -> str { "page${s.visit}" }
+
+/// A page of track rows, whose own padding brings their text in line with the page's margins.
+/// Everything else on it goes in `inset`.
+fn rows_page_box(top: f32, gap: f32) -> ui.Box { ui.Box { h: .Fill, gap, pad: ui.Insets { left: INSET - 8.0, top, right: INSET - 8.0, bottom: 40.0 } } }
+
+fn inset(gap: f32) -> ui.Box { ui.Box { gap, pad: ui.Insets.xy(8.0, 0.0) } }
+
+fn page_box(top: f32, gap: f32) -> ui.Box { ui.Box { h: .Fill, gap, pad: ui.Insets { left: INSET, top, right: INSET, bottom: 40.0 } } }
+
+fn heading(s: State, mut v: ui.View<Msg>, key: str, text: str, size: f32) { v.text_box(key, text, .Fill, .Hug, v.style(s.strong(size))) }
+
+/// A heading with a link at its end, to all of what is under it.
+fn heading_more(s: State, mut v: ui.View<Msg>, key: str, text: str, size: f32, more: str, move msg: Msg) {
+    v.row(key, ui.Box { align: .Center }) { mut v =>
+        line(mut v, "title", text, s.strong(size))
+        link(s, mut v, "more", more, type(12.5, SEMIBOLD, s.theme.secondary), move msg)
+    }
+}
+
+fn empty(s: State, mut v: ui.View<Msg>, text: str) {
+    v.col("empty", ui.Box { h: .Fill, gap: 14.0, align: .Center, justify: .Center }) { mut v => v.text("text", text, v.style(s.plain(14.0))) }
+}
+
+/// Says that something didn't come, with a way to ask again.
+fn broken(s: State, mut v: ui.View<Msg>, text: str) {
+    v.col("broken", ui.Box { h: .Fill, gap: 14.0, align: .Center, justify: .Center }) { mut v =>
+        v.text("text", text, v.style(s.plain(14.0)))
+        pill(s, mut v, "Try again", false, .Again)
+    }
+}
+
+/// How many of `n` things to show when there is only room for `most`.
+fn up_to(n: u64, most: u64) -> u64 { std.num.min<u64>(n, most) }
+
+// Before connecting
+
+/// What an account is needed for, on the pages that show nothing without one.
+fn State.needs_account(s: State) -> Option<str> {
+    match s.place {
+        .Library => .Some("see your library")
+        .Shelf(kind) => .Some(match kind { .Album => "see your albums", .Artist => "see your artists", .Folder => "see your folders", .Playlist => "see your playlists", _ => "see your podcasts" })
+        .Open(card) => match card.kind {
+            .Liked => .Some("see your liked songs"), .Episodes => .Some("see your saves"), .Repeat => .Some("see what you play most"), .Folder => .Some("see your folders")
+            // Something pinned while an account was connected.
+            _ => if card.is_public() { .None } else { .Some("open “${card.title}”") }
+        }
+        .Episode(_) => .Some("see your podcasts")
+        _ => .None
+    }
+}
+
+/// Whether the page itself has the button that connects Spotify.
+fn State.invites(s: State) -> bool { (s.session is .SignedOut | .Waiting) && (s.place is .Home | .Settings || s.needs_account() is .Some(_)) }
+
+fn connect_page(s: State, what: str, mut v: ui.View<Msg>) {
+    v.col("connect", ui.Box { h: .Fill, gap: 18.0, align: .Center, justify: .Center }) { mut v =>
+        icon(s, mut v, "logo", "spotify", .Accent, 56.0)
+        v.text("title", "Connect Spotify to ${what}", v.style(s.strong(22.0)))
+        connect_button(s, mut v)
+    }
+}
+
+/// How many of the most popular songs show without an account.
+fn State.chart_rows(s: State) -> u64 { if s.read_more { 100 } else { 8 } }
+
+/// The home page without an account: how to connect one, over what is popular.
+fn guest_home(s: State, mut v: ui.View<Msg>) {
+    let p = s.theme
+    let c = s.chart
+    if c.tracks.len() == 0 && s.failed {
+        connect_page(s, "play your music", mut v)
+        return
+    }
+    v.scroll(s.page_key(), page_box(68.0, 28.0)) { mut v =>
+        let style = v.style(ui.Style { radius: s.theme.round, bg: .Some(p.surface), border_w: 1.0, border: .Some(p.line) })
+        v.row("invite", ui.Box { h: .Fixed(84.0), gap: 16.0, align: .Center, pad: ui.Insets.xy(22.0, 0.0), style }) { mut v =>
+            icon(s, mut v, "logo", "spotify", .Accent, 36.0)
+            line(mut v, "title", "Connect Spotify to play your music", s.strong(17.5))
+            connect_button(s, mut v)
+        }
+        if c.tracks.len() == 0 {
+            v.text("wait", "Loading…", v.style(s.plain(14.0)))
+            return
+        }
+        v.col("songs", ui.Box { gap: 10.0 }) { mut v =>
+            heading_more(s, mut v, "title", "Top Songs on Deezer", 17.5, if s.read_more { "Show less" } else { "See all" }, .ReadMore)
+            let n = up_to(c.tracks.len(), s.chart_rows())
+            v.row("cols", ui.Box { gap: 24.0 }) { mut v =>
+                let half = if s.has_side() { (n + 1) / 2 } else { n }
+                found_rows(s, mut v, "a", c.tracks.view_of(), 0, half, .Chart)
+                if half < n { found_rows(s, mut v, "b", c.tracks.view_of(), half, n, .Chart) }
+            }
+        }
+        shelf_cards(s, mut v, "Popular Playlists", c.playlists.view_of(), .None, "")
+        shelf_cards(s, mut v, "Popular Artists", c.artists.view_of(), .None, "")
+    }
+}
+
+// Tabs and buttons
+
+/// Tabs with a line that slides under the chosen one. Each name has the number `send` gets.
+fn tab_bar(s: State, mut v: ui.View<Msg>, names: [(str, u64)], gap: f32, send: |u64| -> Msg) {
+    let p = s.theme
+    let x: f32 = 0.0
+    let w: f32 = 0.0
+    let at: f32 = 0.0
+    let widths: Vec<f32> = []
+    for (name, n) in names {
+        let width = v.measure_text(name, ui.Font.sized(13.5, if n == s.tab { SEMIBOLD } else { MEDIUM }))
+        if n == s.tab {
+            x = at
+            w = width
+        }
+        widths.push(width)
+        at += width + gap
+    }
+    let (x, w) = (v.spring("tab-x", x, ui.motion.SNAP), v.spring("tab-w", w, ui.motion.SNAP))
+    v.stack("bar", ui.Box { h: .Fixed(45.0) }) { mut v =>
+        v.row("names", ui.Box { h: .Fill, gap }) { mut v =>
+            for i in 0..names.len {
+                let (name, n) = names[i]
+                let on = n == s.tab
+                v.row_ix(n, ui.Box { w: .Fixed(widths[i] + 1.0), h: .Fill, align: .Center, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) }) { mut v =>
+                    v.on_click(send(n))
+                    v.text("name", name, v.style(ui.Style { hover_color: .Some(p.text), inherit_hover: true, ..type(13.5, if on { SEMIBOLD } else { MEDIUM }, if on { p.text } else { p.secondary }) }))
+                }
+            }
+        }
+        v.row("under", ui.Box { h: .Fill, align: .End }) { mut v =>
+            v.spacer("before", .Fixed(x), .Fixed(1.0))
+            v.rect("line", ui.Box { w: .Fixed(w), h: .Fixed(2.0), style: v.style(ui.Style { bg: .Some(p.accent), radius: 1.0 }) })
+        }
+    }
+}
+
+fn pill(s: State, mut v: ui.View<Msg>, label: str, on: bool, move msg: Msg) {
+    let p = s.theme
+    let style = v.style(ui.Style {
+        radius: s.theme.round, border_w: 1.0, bg: .Some(if on { p.text } else { p.surface })
+        hover_bg: .Some(if on { p.text } else { p.hover }), border: .Some(if on { p.text } else { p.line })
+    })
+    v.row(label, ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, pad: ui.Insets.xy(14.0, 0.0), style }) { mut v =>
+        v.on_click(move msg)
+        v.text("label", label, v.style(type(13.0, if on { SEMIBOLD } else { MEDIUM }, if on { p.bg } else { p.secondary })))
+    }
+}
+
+/// A button of a toolbar: an icon, with words when it has some.
+fn tool(s: State, mut v: ui.View<Msg>, key: str, glyph: str, label: str, on: bool, move msg: Msg) {
+    v.row(key, tool_box(v.style(tool_style(s, on)))) { mut v =>
+        v.on_click(move msg)
+        v.describe(0, key)
+        tool_face(s, mut v, glyph, label, on)
+    }
+}
+
+/// A button of a toolbar that opens a popup.
+fn tool_opener(s: State, mut v: ui.View<Msg>, key: str, glyph: str, label: str, of: Popup) {
+    v.row(key, tool_box(v.style(tool_style(s, false)))) { mut v =>
+        v.describe(0, key)
+        tool_face(s, mut v, glyph, label, false)
+    }
+    v.on_input { move e => opened(e, of) }
+}
+
+fn tool_box(style: ui.StyleId) -> ui.Box { ui.Box { w: .Hug, h: .Fixed(30.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(7.0, 0.0), style } }
+
+fn tool_style(s: State, on: bool) -> ui.Style { ui.Style { radius: 7.0, bg: .Some(if on { s.theme.hover } else { ui.Color.clear() }), hover_bg: .Some(s.theme.hover) } }
+
+fn tool_face(s: State, mut v: ui.View<Msg>, glyph: str, label: str, on: bool) {
+    if glyph.len() > 0 { hot_icon(s, mut v, glyph, if on { .Text } else { .Secondary }, 16.0) }
+    if label.len() > 0 { v.text("label", label, v.style(s.plain(12.5))) }
+}
+
+// The list that scrolls by itself, so that only the rows on screen are drawn
+
+/// Where the list has scrolled to, on its way to where it was asked to go.
+fn State.scroll_offset(s: State, mut v: ui.View<Msg>) -> f32 { v.spring("scroll${s.visit}", s.scroll, if s.smooth { ui.motion.SNAP } else { ui.motion.INSTANT }) }
+
+/// The list's head as row 0 and then only the rows on screen. Once rows are left out, the head is
+/// off screen and only its height matters.
+fn State.list_at(s: State, offset: f32) -> ui.ListAt {
+    let (first, end) = s.rows_at(offset)
+    ui.ListAt {
+        first: 0, end: end - first + 1, anchor: 0, sticky: .None, count: s.listed.len() + 1
+        top: if first > 0 { first.to_f32() * s.row_height() - offset } else { 0.0 - offset }
+    }
+}
+
+/// The rows of the open list that are on screen, below its head.
+fn list_rows(s: State, offset: f32, mut v: ui.View<Msg>, row: |mut ui.View<Msg>, u64, Track| -> ()) {
+    let (first, end) = s.rows_at(offset)
+    let (_, above) = s.list_view()
+    if first > 0 { v.spacer("above", .Fill, .Fixed(above)) }
+    for i in first..end { row(mut v, i, s.tracks[s.listed[i]]) }
+}
+
+/// `top` is how much of the list the top bar covers.
+fn scrollbar(s: State, offset: f32, top: f32, mut v: ui.View<Msg>) {
+    let most = s.scroll_max()
+    if most <= 0.0 { return }
+    let (view, _) = s.list_view()
+    let room = view - top
+    let thumb = clamp(room * view / (view + most), 32.0, room)
+    v.row("scrollbar", ui.Box { h: .Fill }) { mut v =>
+        v.space()
+        v.col("track", ui.Box { w: .Fixed(8.0), h: .Fill }) { mut v =>
+            v.spacer("above", .Fill, .Fixed(top + (room - thumb) * clamp(offset / most, 0.0, 1.0)))
+            v.rect("thumb", ui.Box { w: .Fixed(5.0), h: .Fixed(thumb), style: v.style(ui.Style { corners: .Capsule, bg: .Some(s.theme.track) }) })
+        }
+    }
+}
+
+// Where text fields are, for shortcuts to focus
+
+priv fn field_id(path: [str]) -> ui.Id {
+    let id = ui.Id.root()
+    for name in ["window", "app", "top", "content"] { id = id.child(name) }
+    for name in path { id = id.child(name) }
+    id
+}
+
+/// The search in the open artist or list.
+pub fn find_id(is_artist: bool) -> ui.Id { if is_artist { field_id(["artist", "tabs", "box", "find", "field"]) } else { field_id(["list", "main", "rows", "head", "bar", "box", "find", "field"]) } }
+
+/// The filter of the library, and of the podcasts.
+pub fn filter_id() -> ui.Id { field_id(["shelf", "tools", "box", "filter", "field"]) }
+
+/// The search in the open artist or list: a button until it is used.
+fn find_box(s: State, mut v: ui.View<Msg>, hint: str, width: f32) {
+    if !s.finding {
+        icon_button(s, mut v, hint, "search", .Secondary, 30.0, 16.0, .Find(true))
+        return
+    }
+    v.row("box", ui.Box { w: .Fixed(width) }) { mut v => search_box(s, mut v, "find", "${hint}…", s.find, 32.0, .Some(.Find(false))) { move text => .FindText(move text) } }
+}

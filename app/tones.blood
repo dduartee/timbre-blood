@@ -1,0 +1,94 @@
+/// A cover's colors, for the look that follows the song.
+namespace timbre
+
+/// The background, text and accent a cover asks for.
+@derive(Copy, Eq) pub struct Tones { back: u32 = 0, text: u32 = 0, accent: u32 = 0 }
+
+/// A color in OKLab, where equal steps look equally far apart.
+@derive(Copy) struct Lab { l: f32, a: f32, b: f32 }
+
+/// How many pixels across and down are looked at. More of them change nothing one can see.
+const PROBES: u64 = 48
+const HUES: u64 = 24
+
+/// Dark whatever the cover, so the window doesn't flash between songs. The hue that covers most
+/// goes behind everything, and the most vivid one is the accent. A grey cover gives greys.
+pub fn Tones.of(rgba: [u8], w: u64, h: u64) -> Tones {
+    let seen: Vec<Lab> = Vec.with_capacity<Lab>(PROBES * PROBES)
+    let colorful: f32 = 0.0
+    for y in 0..PROBES {
+        for x in 0..PROBES {
+            let at = ((2 * y + 1) * h / (2 * PROBES) * w + (2 * x + 1) * w / (2 * PROBES)) * 4
+            let c = lab(ui.Color.srgb(rgba[at], rgba[at + 1], rgba[at + 2], 1.0))
+            colorful += c.chroma()
+            seen.push(c)
+        }
+    }
+    let most = leading(seen, 1.0)
+    let vivid = leading(seen, 3.0)
+    let depth = std.f32.min(0.036, colorful / seen.len().to_f32() * 0.7)
+    Tones {
+        back: most.shade(0.2, depth)
+        text: most.shade(0.96, std.f32.min(depth, 0.012))
+        accent: vivid.shade(clamp(vivid.l, 0.74, 0.86), std.f32.min(vivid.chroma(), 0.19))
+    }
+}
+
+/// The palette in these colors, by the rules an Omarchy theme goes by.
+pub fn Tones.palette(t: Tones) -> Palette {
+    Palette.parse("background = \"${hex(t.back)}\"\nforeground = \"${hex(t.text)}\"\naccent = \"${hex(t.accent)}\"\n")
+}
+
+/// The mean color of the hue there is most of. The higher `power`, the more vivid colors count.
+fn leading(seen: [Lab], power: f32) -> Lab {
+    let sums: Vec<Lab> = Vec.filled(HUES, Lab { l: 0.0, a: 0.0, b: 0.0 })
+    let weights: Vec<f32> = Vec.filled(HUES, 0.0f32)
+    for c in seen {
+        let turn = std.f32.atan2(c.b, c.a) / std.f32.PI * 0.5 + 0.5
+        let i = (turn * HUES.to_f32()).to_u64() % HUES
+        let w = std.f32.pow(c.chroma(), power)
+        weights[i] += w
+        sums[i] = Lab { l: sums[i].l + c.l * w, a: sums[i].a + c.a * w, b: sums[i].b + c.b * w }
+    }
+    // Neighbors count together, or a hue on the line between two would lose to a lesser one.
+    let best = Lab { l: 0.0, a: 0.0, b: 0.0 }
+    let most: f32 = 0.0
+    for i in 0..HUES {
+        let near = [(i + HUES - 1) % HUES, i, (i + 1) % HUES]
+        let w = weights[near[0]] + weights[near[1]] + weights[near[2]]
+        if w <= most { continue }
+        most = w
+        best = Lab {
+            l: (sums[near[0]].l + sums[near[1]].l + sums[near[2]].l) / w
+            a: (sums[near[0]].a + sums[near[1]].a + sums[near[2]].a) / w
+            b: (sums[near[0]].b + sums[near[1]].b + sums[near[2]].b) / w
+        }
+    }
+    best
+}
+
+fn Lab.chroma(c: Lab) -> f32 { std.f32.hypot(c.a, c.b) }
+
+/// The hue of `c` at another lightness and chroma, as close as a screen gets.
+fn Lab.shade(c: Lab, l: f32, chroma: f32) -> u32 {
+    let degrees = std.f32.atan2(c.b, c.a) * 180.0 / std.f32.PI
+    try { ui.tokens.oklch_to_srgba8(l.to_f64(), chroma.to_f64(), degrees.to_f64(), 1.0)? >> 8 } catch { _ => 0 }
+}
+
+fn lab(c: ui.Color) -> Lab {
+    let l = std.f32.pow(0.41222147 * c.r + 0.53633254 * c.g + 0.05144599 * c.b, 1.0 / 3.0)
+    let m = std.f32.pow(0.2119035 * c.r + 0.68069955 * c.g + 0.10739696 * c.b, 1.0 / 3.0)
+    let s = std.f32.pow(0.08830246 * c.r + 0.28171884 * c.g + 0.6299787 * c.b, 1.0 / 3.0)
+    Lab {
+        l: 0.21045426 * l + 0.79361779 * m - 0.00407205 * s
+        a: 1.9779985 * l - 2.4285922 * m + 0.45059371 * s
+        b: 0.02590404 * l + 0.78277177 * m - 0.80867577 * s
+    }
+}
+
+fn hex(rgb: u32) -> str {
+    let digits = "0123456789abcdef"
+    let out = "#"
+    for i in 0..6u32 { out.push_byte(digits.byte(((rgb >> (20 - i * 4)) & 15).to_u64()) & 127) }
+    out
+}

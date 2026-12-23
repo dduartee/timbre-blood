@@ -1,0 +1,22 @@
+/// Waking the window from another task, so that it can sleep until there is something to show.
+namespace timbre
+
+/// The one call of the window's that is safe from any task. `ui.WindowHost` has it too, but can't be
+/// shared with one, so it is bound again here, as Blood's own terminal does.
+shareable extern service Bell {
+    fn ring(window: u64, kind: u64, mods: u64, a: i64, b: i64) -> u64 = "blood_ui_post_event"
+}
+
+/// A kind of event the window has no use for, so all it does is end its wait.
+const WOKEN: u64 = 0x4002
+
+/// Passes what the workers say on to the window's loop, and wakes it for each. The window itself
+/// comes in `windows` once it is open.
+fn relay(said: std.sync.Channel<Event>, heard: std.sync.Channel<Event>, windows: std.sync.Channel<u64>) needs { Bell } {
+    let window = try { windows.recv()? } catch { _ => return }
+    loop {
+        let event = try { said.recv()? } catch { _ => return }
+        let _ = heard.send(move event)
+        let _ = Bell.ring(window, WOKEN, 0, 0, 0)
+    }
+}

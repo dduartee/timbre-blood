@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Builds Timbre Blood and installs it for this user, beside the Go Timbre and apart from it.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+share=${XDG_DATA_HOME:-$HOME/.local/share}
+app=$share/timbre-blood
+
+scripts/blood build timbre.main -o bin/timbre-blood
+install -Dm755 bin/timbre-blood "$app/bin/timbre-blood"
+install -Dm755 vendor/wgpu/lib/libwgpu_native.so "$app/lib/libwgpu_native.so"
+mkdir -p "$app/app/assets"
+cp -r app/assets/. "$app/app/assets/"
+mkdir -p "$HOME/.local/bin"
+ln -sf "$app/bin/timbre-blood" "$HOME/.local/bin/timbre-blood"
+
+icon=$share/icons/hicolor/scalable/apps/timbre-blood.svg
+mkdir -p "$(dirname "$icon")" "$share/applications"
+sed 's/currentColor/#D7263D/g' app/assets/icons/timbre.svg > "$icon"
+cat > "$share/applications/timbre-blood.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Timbre Blood
+Comment=Spotify player written in Blood
+Exec="$app/bin/timbre-blood"
+Icon=timbre-blood
+Terminal=false
+Categories=AudioVideo;Audio;Music;Player;
+StartupWMClass=timbre-blood
+DESKTOP

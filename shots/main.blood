@@ -1,0 +1,356 @@
+/// Draws the app without a window and saves pictures of it, to look at beside the Go app's.
+namespace timbre.shots
+
+enum Step {
+    /// Lets the app run and animations land.
+    Wait(u64)
+    Click { x: f32, y: f32 }
+    RightClick { x: f32, y: f32 }
+    Hover { x: f32, y: f32 }
+    Press { x: f32, y: f32 }
+    LetGo { x: f32, y: f32 }
+    Wheel(f32)
+    Type(str)
+    Tell(timbre.Msg)
+    Shot(str)
+}
+
+/// Usage: `shots OUT_DIR [connected | playing | album | browse | drag | small | speaker]`. Without a second word no account
+/// is connected. `small` is the least the window can be.
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let out = std.sys.Env.arg(0) ?? "."
+        let which = std.sys.Env.arg(1) ?? ""
+        if which == "connected" { play(out, true, 1180.0, 780.0, connected_steps()) }
+        else if which == "playing" { play(out, true, 1180.0, 780.0, playing_steps()) }
+        else if which == "album" { play(out, true, 1180.0, 780.0, album_steps()) }
+        else if which == "browse" { play(out, true, 1180.0, 780.0, browse_steps()) }
+        else if which == "drag" { play(out, true, 1180.0, 780.0, drag_steps()) }
+        else if which == "speaker" { play(out, true, 1180.0, 780.0, speaker_steps()) }
+        else if which == "small" {
+            play(out, true, 900.0, 600.0, small_steps())
+            play(out, false, 900.0, 600.0, [.Wait(900), .Shot("small-guest")])
+        } else { play(out, false, 1180.0, 780.0, guest_steps()) }
+    }
+    0
+}
+
+fn small_steps() -> Vec<Step> {
+    [
+        .Wait(900), .Shot("small-home")
+        .Tell(.Go(.Open(playlists()[0].clone()))), .Wait(500), .Shot("small-playlist")
+        .Tell(.Go(.Settings)), .Wait(500), .Shot("small-settings")
+        .Tell(.ShowSong { lyrics: false }), .Wait(900), .Shot("small-song")
+    ]
+}
+
+/// What there is without an account, and what each page that needs one says.
+fn guest_steps() -> Vec<Step> {
+    [
+        .Wait(900), .Shot("g_home")
+        .Click { x: 460.0, y: 265.0 }, .Wait(400), .Shot("g_play")
+        .Tell(.CloseToast), .RightClick { x: 460.0, y: 265.0 }, .Wait(400), .Shot("g_menu")
+        .Tell(.ClosePopup), .Tell(.ReadMore), .Wait(400), .Shot("g_home-all")
+        .Tell(.Go(.Library)), .Wait(400), .Shot("g_library")
+        .Tell(.Go(.Shelf(.Show))), .Wait(400), .Shot("g_podcasts")
+        .Tell(.Go(.Open(timbre.Card { kind: .Liked, id: "", title: "Liked Songs" }))), .Wait(400), .Shot("g_liked")
+        .Tell(.Go(.Search)), .Wait(500), .Shot("g_browse")
+        .Tell(.Go(.Browse(15))), .Wait(500), .Shot("g_genre")
+        .Click { x: 640.0, y: 32.0 }, .Wait(300), .Type("fire"), .Wait(900), .Shot("g_search")
+        .Tell(.Go(.Open(public(albums())[4].clone()))), .Wait(500), .Shot("g_album")
+        .Tell(.Go(.Open(public([artist()])[0].clone()))), .Wait(500), .Shot("g_artist")
+        .Tell(.Tab(5)), .Wait(500), .Shot("g_songs")
+        .Tell(.Tab(6)), .Wait(500), .Shot("g_about")
+        .Click { x: 1145.0, y: 742.0 }, .Wait(500), .Shot("g_queue")
+        .Click { x: 1145.0, y: 742.0 }, .Tell(.ShowSong { lyrics: true }), .Wait(700), .Shot("g_lyrics")
+        .Tell(.Go(.Settings)), .Wait(500), .Shot("g_settings")
+        .Tell(.SetLook(.Daylight)), .Tell(.Go(.Home)), .Wait(700), .Shot("g_home-light")
+        .Tell(.SignIn), .Wait(300), .Shot("g_connecting")
+    ]
+}
+
+/// The browse page with its drawings, then with a cover on all tiles but the last.
+fn browse_steps() -> Vec<Step> {
+    let out: Vec<Step> = [.Wait(1200), .Tell(.Go(.Search)), .Wait(500), .Shot("b_drawings")]
+    let covers: Vec<str> = ["sample:apologize", "sample:counting-stars", "sample:dont-wanna-wait", "sample:fire", "sample:hero-side", "sample:hero", "sample:i-aint-worried", "sample:if-i-lose-myself", "sample:rescue-me", "sample:run", "sample:secrets", "sample:sunshine"]
+    for at in 0..timbre.BROWSE.len - 1 { out.push(.Tell(.GotTile { at, covers: [covers[at % covers.len()].clone()] })) }
+    out.push(.Wait(700))
+    out.push(.Shot("b_covers"))
+    out.push(.Hover { x: 400.0, y: 300.0 })
+    out.push(.Wait(400))
+    out.push(.Shot("b_hover"))
+    out.push(.Wheel(900.0))
+    out.push(.Wait(600))
+    out.push(.Shot("b_end"))
+    out
+}
+
+/// The window in the colors of one song's cover after another's, and halfway between two.
+fn album_steps() -> Vec<Step> {
+    let out: Vec<Step> = [.Tell(.SetLook(.AlbumArt)), .Wait(900)]
+    for art in ["fire", "sunshine", "secrets", "i-aint-worried", "hero"] {
+        let t = songs()[0].clone()
+        t.uri = "spotify:track:${art}"
+        t.cover = "sample:${art}"
+        out.push(.Tell(.GotPlayback(timbre.Playback { track: .Some(t), playing: true, ms: 74_000, volume: 60, device: "Kitchen" })))
+        out.push(.Wait(240))
+        out.push(.Shot("a_${art}-half"))
+        out.push(.Wait(600))
+        out.push(.Shot("a_${art}"))
+    }
+    out.push(.Tell(.Go(.Settings)))
+    out.push(.Wait(500))
+    out.push(.Shot("a_settings"))
+    out.push(.Tell(.ShowSong { lyrics: true }))
+    out.push(.Wait(900))
+    out.push(.Shot("a_song"))
+    out
+}
+
+/// Rows on their way to another place: a queued song, a part of the sidebar, a playlist and a shelf.
+fn drag_steps() -> Vec<Step> {
+    let out: Vec<Step> = [.Wait(1200), .Click { x: 1145.0, y: 742.0 }, .Wait(700)]
+    carry(mut out, "queue", 1000.0, 270.0, 420.0)
+    carry(mut out, "section", 100.0, 105.0, 225.0)
+    out.push(.Tell(.TogglePlaylists))
+    out.push(.Wait(500))
+    carry(mut out, "playlist", 120.0, 175.0, 339.0)
+    out.push(.Click { x: 1145.0, y: 742.0 })
+    out.push(.Wait(400))
+    out.push(.Click { x: 1100.0, y: 76.0 })
+    out.push(.Wait(400))
+    carry(mut out, "shelf", 1000.0, 300.0, 215.0)
+    out
+}
+
+/// Drags what is at `x` and `from` to `to` and lets go, with pictures on the way.
+fn carry(mut out: Vec<Step>, name: str, x: f32, from: f32, to: f32) {
+    out.push(.Hover { x, y: from })
+    out.push(.Press { x, y: from })
+    for i in 1..13u64 {
+        out.push(.Hover { x, y: from + (to - from) * i.to_f32() / 12.0 })
+        out.push(.Shot("${name}-${if i < 10 { "0" } else { "" }}${i}"))
+    }
+    out.push(.Wait(400))
+    out.push(.Shot("${name}-held"))
+    out.push(.LetGo { x, y: to })
+    for i in 0..5u64 { out.push(.Shot("${name}-land${i}")) }
+    out.push(.Wait(700))
+    out.push(.Shot("${name}-rest"))
+}
+
+/// A playlist, an artist, and all there is to do with the song that plays.
+fn playing_steps() -> Vec<Step> {
+    [
+        .Wait(1200), .Tell(.Go(.Open(playlists()[1].clone()))), .Wait(500), .Shot("playlist")
+        .Tell(.Choose("spotify:track:3")), .Tell(.Choose("spotify:track:6")), .Wait(300), .Shot("playlist-chosen")
+        .Tell(.ChooseNone), .Wheel(300.0), .Wait(700), .Shot("playlist-scrolled")
+        .Tell(.Go(.Open(artist()))), .Wait(300), .Tell(.Tab(5)), .Wait(500), .Shot("songs")
+        .Tell(.Tab(1)), .Tell(.AlbumList(true)), .Tell(.Expand("Native")), .Wait(500), .Shot("album-list")
+        .Tell(.AlbumList(false)), .Tell(.Tab(6)), .Wait(500), .Shot("about")
+        .Tell(.Tab(0)), .Wait(400), .RightClick { x: 460.0, y: 390.0 }, .Wait(400), .Shot("menu")
+        .Tell(.ClosePopup), .Tell(.ShowSong { lyrics: true }), .Wait(900), .Shot("lyrics")
+        .Tell(.ToggleSizing), .Tell(.ShowSong { lyrics: false }), .Wait(900), .Shot("song")
+        .Tell(.SongTab(1)), .Wait(700), .Shot("credits")
+        .Tell(.SongTab(2)), .Wait(700), .Shot("similar")
+        .Click { x: 1145.0, y: 742.0 }, .Wait(300), .Tell(.Go(.Home)), .Wait(900), .Shot("queue")
+        .Click { x: 508.0, y: 742.0 }, .Wait(500), .Shot("volume")
+        .Tell(.ClosePopup), .Click { x: 1145.0, y: 742.0 }, .Wait(400), .Tell(.Go(.Open(artist()))), .Wait(500)
+        .Click { x: 1134.0, y: 162.0 }, .Wait(400), .Shot("artist-menu")
+        .Tell(.ClosePopup), .Tell(.Find(true)), .Tell(.FindText("run")), .Wait(300), .Shot("find")
+        .Tell(.Find(false)), .Hover { x: 460.0, y: 390.0 }, .Wait(300), .Shot("hover")
+        .Click { x: 985.0, y: 742.0 }, .Wait(300), .Shot("add-to")
+        .Tell(.ClosePopup), .Click { x: 1057.0, y: 742.0 }, .Wait(300), .Shot("devices")
+        .Tell(.Go(.Settings)), .Wait(500), .Shot("settings")
+        .Tell(.SetLook(.Daylight)), .Wait(500), .Wheel(400.0), .Wait(500), .Shot("settings-light")
+    ]
+}
+
+fn connected_steps() -> Vec<Step> {
+    let folder = timbre.Card { kind: .Folder, id: "f", title: "Evenings" }
+    let show = shows()[0].clone()
+    [
+        .Wait(1200), .Shot("c_home")
+        .Tell(.Tab(1)), .Wait(500), .Shot("c_music")
+        .Tell(.Tab(2)), .Wait(500), .Shot("c_podcasts-tab")
+        .Tell(.Tab(0)), .Click { x: 1100.0, y: 76.0 }, .Wait(400), .Shot("c_feed")
+        .Tell(.ClosePopup), .Tell(.Go(.Library)), .Tell(.TogglePlaylists), .Hover { x: 500.0, y: 180.0 }, .Wait(500), .Shot("c_library")
+        .Tell(.TogglePlaylists)
+        .Tell(.GroupBy(.Kinds)), .Tell(.ListView(true)), .Wait(500), .Shot("c_library-grouped")
+        .Tell(.Go(.Open(timbre.Card { kind: .Liked, id: "", title: "Liked Songs", sub: "Saved songs" }))), .Wait(500), .Shot("c_liked")
+        .Tell(.Go(.Search)), .Wait(500), .Shot("c_browse")
+        .Tell(.Go(.Browse(15))), .Wait(500), .Shot("c_genre")
+        .Click { x: 640.0, y: 32.0 }, .Wait(300), .Type("fire"), .Wait(900), .Shot("c_search")
+        .Tell(.Tab(1)), .Wait(400), .Shot("c_search-songs")
+        .Click { x: 100.0, y: 257.0 }, .Wait(500), .Shot("c_after-search")
+        .Tell(.Go(.Shelf(.Show))), .Wait(500), .Shot("c_podcasts")
+        .Tell(.Go(.Open(move show))), .Wait(500), .Shot("c_show")
+        .Tell(.Go(.Episode(episodes()[0].clone()))), .Wait(500), .Shot("c_episode")
+        .Tell(.Go(.Shelf(.Folder))), .Wait(500), .Shot("c_folders")
+        .Tell(.Go(.Open(move folder))), .Wait(500), .Shot("c_folder")
+        .Tell(.Go(.Open(artist()))), .Wait(500), .Shot("c_artist")
+        .Tell(.ShowSong { lyrics: false }), .Wait(900), .Shot("c_song")
+        .Tell(.Go(.Settings)), .Wait(500), .Shot("c_settings")
+    ]
+}
+
+fn shows() -> Vec<timbre.Card> {
+    [
+        timbre.Card {
+            kind: .Show, id: name.clone(), title: name.clone(), sub: "Harbour Radio"
+            about: "Slow conversations with people who fix things for a living.", cover: "sample:${art}"
+        } for (name, art) in [("Good Repair", "run"), ("Night Ferry", "secrets")]
+    ]
+}
+
+fn episodes() -> Vec<timbre.Track> {
+    [timbre.Track {
+        uri: "spotify:episode:${title}", title: title.clone(), artist: "Good Repair", album: "Good Repair", album_id: "Good Repair", cover: "sample:run", ms: 2_520_000, added: "2026-12-05", heard, explicit: heard > 0
+        about: "A clockmaker on why the old ones still run, what kills them, and the one repair that took eleven years to finish. Then a listener asks about sewing machines."
+    } for (title, heard) in [("The Clockmaker", 600_000u64), ("Boots, Resoled", 0u64), ("A Lathe Called Margaret", 0u64)]]
+}
+
+/// Setting this computer up to play, from the first time to playing.
+fn speaker_steps() -> Vec<Step> {
+    let devices: Vec<timbre.Device> = [timbre.Device { id: "k", name: "Kitchen", kind: "Speaker" }, timbre.Device { id: "h", name: timbre.HERE, kind: "Speaker" }]
+    [
+        .Wait(500), .Tell(.Go(.Settings)), .Wait(500), .Shot("s_key")
+        .Tell(.SoundKey("0123456789abcdef")), .Wait(200), .Shot("s_typed")
+        .Tell(.GotSpeaker(timbre.Speaker { phase: .Downloading, percent: 43 })), .Wait(200), .Shot("s_download")
+        .Tell(.GotBuild(timbre.Build { version: "2.1.1.2", days: 21 })), .Tell(.GotSpeaker(timbre.Speaker { phase: .Pairing })), .Wait(200), .Shot("s_pair")
+        .Tell(.GotSpeaker(timbre.Speaker { phase: .Ready })), .Wait(200), .Shot("s_ready")
+        .Tell(.GotSpeaker(timbre.Speaker { phase: .Failed, detail: "Soloist keeps stopping. Check your API key." })), .Wait(200), .Shot("s_failed")
+        .Tell(.GotSpeaker(timbre.Speaker { phase: .Ready, active: true })), .Tell(.GotDevices(move devices)), .Click { x: 1057.0, y: 742.0 }, .Wait(400), .Shot("s_devices")
+    ]
+}
+
+fn play(out: str, connected: bool, w: f32, h: f32, steps: Vec<Step>) needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let assets = timbre.assets_dir()
+    let s = timbre.State { w, h, theme: timbre.Palette.parse(timbre.theme_source()), desktop: timbre.Palette.parse(timbre.theme_source()), prefs: timbre.Prefs.read("") }
+    if connected {
+        s.prefs.folders.push(timbre.Folder { id: "f", name: "Evenings", lists: ["Trending", "Top Hit 2024"] })
+        s.prefs.searches = ["counting stars", "rainy day jazz", "harbour radio"]
+        s.prefs.pins = [playlists()[1].clone()]
+    }
+    s.jobs.push(.Start)
+    let r = ui.app.Runner.open_headless<ui.app.Main, timbre.Msg>()
+    defer r.close()
+    let ready = false
+    let worn = timbre.Outfit { look: s.prefs.look }
+    let at: u64 = 0
+    // A click moves, presses and lets go in turns, as a hand would.
+    let part: u64 = 0
+    let until: u64 = 0
+    while at < steps.len() && r.next(mut s, timbre.shell, timbre.draw_window, timbre.update) {
+        let now = std.sys.Clock.now()
+        r.send(mut s, ui.app.MAIN, .Clock(now), timbre.update)
+        if !ready { ready = timbre.load_icons(mut r, mut s, assets) }
+        for job in std.mem.take(mut s.jobs) {
+            if job is .Cover(url) {
+                if sample_art(assets, url) is .Some(art) { timbre.load_cover(mut r, mut s, url, art) }
+            } else if (if connected { answer(job) } else { public_answer(job) }) is .Some(msg) { r.send(mut s, ui.app.MAIN, msg.clone(), timbre.update) }
+        }
+        let outfit = s.outfit(worn)
+        if outfit != worn {
+            worn = outfit
+            s.wear(outfit.palette(timbre.theme_source()), now)
+        }
+        if s.fade_on(now) { r.invalidate_all() }
+        r.wake_now()
+        if now < until { continue }
+        let step = steps[at].clone()
+        let _ = r.with_window(ui.app.MAIN) { mut w => act(mut w, step, part, out) }
+        if step is .Click { .. } | .RightClick { .. } && part < 2 {
+            part += 1
+            until = now + 30_000_000
+            continue
+        }
+        part = 0
+        at += 1
+        if step is .Wait(ms) { until = now + ms * 1_000_000 }
+        if step is .Tell(msg) { r.send(mut s, ui.app.MAIN, msg.clone(), timbre.update) }
+        if step is .Type(text) { r.send(mut s, ui.app.MAIN, .Query(text.clone()), timbre.update) }
+    }
+}
+
+fn sample_art(assets: str, url: str) -> Option<timbre.Pixels> needs { std.sys.Fs } {
+    if url.starts_with(timbre.SLEEVED) {
+        let art = sample_art(assets, url[timbre.SLEEVED.len()..url.len()])?
+        return .Some(art.sleeve())
+    }
+    let name = if url.starts_with(timbre.WIDE) { url[timbre.WIDE.len()..url.len()] } else { url }
+    if name.starts_with("sample:") { return timbre.read_cover(timbre.read_file("${assets}/../../shots/covers/${name[7..name.len()]}.jpg").view_of(), timbre.widest(url)) }
+    timbre.local_art(assets, url)
+}
+
+/// What the workers would say without an account.
+fn public_answer(job: timbre.Job) -> Option<timbre.Msg> {
+    let found = timbre.Found { tracks: public_songs(), artists: public([artist()]), albums: public(albums()), playlists: public(playlists()) }
+    match job {
+        .Start => .Some(.Session(.SignedOut))
+        .Chart => .Some(.GotChart(move found))
+        .About(card) => .Some(.GotAbout { id: card.id.clone(), about: about() })
+        .Releases(card) => .Some(.GotReleases { of: card.clone(), cards: public(albums()) })
+        .Open(card) => .Some(.GotTracks { of: card.clone(), full: card.clone(), tracks: public_songs() })
+        .People(_) => .Some(.GotPeople(public([artist()])))
+        .Search(query) => .Some(.GotFound { query: query.clone(), found: move found })
+        .Browse(at) => .Some(.GotBrowse { at, found: timbre.Found { tracks: public_songs(), playlists: public(playlists()) } })
+        _ => .None
+    }
+}
+
+/// What the workers would say with an account.
+fn answer(job: timbre.Job) -> Option<timbre.Msg> {
+    let tracks = songs()
+    let found = timbre.Found { tracks: tracks.clone(), artists: [artist()], albums: albums(), playlists: playlists(), shows: shows(), episodes: episodes() }
+    match job {
+        .Start => .Some(.Session(.Ready))
+        .Lyrics(track) => .Some(.GotLyrics { uri: track.uri.clone(), lyrics: lyrics(track.ms) })
+        .Facts(track) => .Some(.GotFacts {
+            uri: track.uri.clone()
+            facts: timbre.Facts {
+                genres: ["pop rock", "alternative rock", "pop"]
+                credits: [
+                    timbre.Credit { name: "Ryan Tedder", roles: ["Composer", "Lyricist", "Producer"] },
+                    timbre.Credit { name: "Brent Kutzle", roles: ["Composer", "Producer"] }
+                ]
+            }
+        })
+        .Similar { track, .. } => .Some(.GotSimilar { uri: track.uri.clone(), tracks: move tracks })
+        .About(card) => .Some(.GotAbout { id: card.id.clone(), about: about() })
+        .Releases(card) => .Some(.GotReleases { of: card.clone(), cards: albums() })
+        .Queue => .Some(.GotQueue(move tracks))
+        .Sync => .Some(.GotPlayback(timbre.Playback { track: .Some(tracks[1].clone()), playing: true, ms: 74_000, volume: 60, device: "Kitchen" }))
+        .Shelf(kind) => .Some(.GotShelf { kind, cards: match kind { .Playlist => playlists(), .Album => albums(), .Artist => [artist()], .Show => shows(), _ => [] } })
+        .Recent => .Some(.GotRecent { cards: albums(), tracks: move tracks })
+        .Top => .Some(.GotTop { month: tracks.clone(), years: move tracks })
+        .NewReleases(_) => .Some(.GotNew(albums()))
+        .Latest(_) => .Some(.GotLatest(episodes()))
+        .Open(card) => .Some(.GotTracks { of: card.clone(), full: card.clone(), tracks: if card.kind is .Show | .Episodes { episodes() } else { move tracks } })
+        .IsLiked(uris) => .Some(.GotLiked { uris: uris.clone(), liked: [true for _u in uris] })
+        .Search(query) => .Some(.GotFound { query: query.clone(), found: move found })
+        .Browse(at) => .Some(.GotBrowse { at, found: move found })
+        _ => .None
+    }
+}
+
+fn act(mut w: ui.Window, step: Step, part: u64, out: str) needs { ui.WindowHost } {
+    match step {
+        .Wait(_) | .Type(_) | .Tell(_) => {}
+        .Hover { x, y } => post(w, ui.engine.EV_MOVE, 0, x, y)
+        .Press { x, y } => click(w, 1, 0, x, y)
+        .LetGo { x, y } => click(w, 2, 0, x, y)
+        .Click { x, y } => click(w, part, 0, x, y)
+        .RightClick { x, y } => click(w, part, 1u32 << ui.engine.BUTTON_SHIFT, x, y)
+        .Wheel(dy) => post(w, ui.engine.EV_SCROLL, 0, 0.0, 0.0 - dy)
+        .Shot(name) => { let _ = w.screenshot("${out}/${name}.png") }
+    }
+}
+
+fn click(w: ui.Window, part: u64, mods: u32, x: f32, y: f32) needs { ui.WindowHost } {
+    if part == 0 { post(w, ui.engine.EV_MOVE, 0, x, y) } else { post(w, if part == 1 { ui.engine.EV_DOWN } else { ui.engine.EV_UP }, mods, x, y) }
+}
+
+fn post(w: ui.Window, kind: u32, mods: u32, x: f32, y: f32) needs { ui.WindowHost } {
+    let _ = w.post_event(kind, mods, (x * 16.0).to_i32(), (y * 16.0).to_i32())
+}

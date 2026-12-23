@@ -1,0 +1,335 @@
+/// Timbre's entry point: opens the window, starts the workers and runs the loop between them.
+namespace timbre
+
+pub fn main() -> u8 {
+    if provide { std.sys.Host } { wake_other() } { return 0 }
+    let buses = std.sync.Channel.unbounded<Bus>()
+    let bell = provide { std.sys.Host } { open_bus(buses) }
+    provide { http.Client.Host, ui.WindowHost, Bell } {
+        let jobs = std.sync.Channel.unbounded<Job>()
+        let media = std.sync.Channel.unbounded<Job>()
+        let sound = std.sync.Channel.unbounded<Job>()
+        let facts = std.sync.Channel.unbounded<Job>()
+        let catalog = std.sync.Channel.unbounded<Job>()
+        let controls = std.sync.Channel.unbounded<Job>()
+        let desks = std.sync.Channel.unbounded<Desk>()
+        let events = std.sync.Channel.unbounded<Event>()
+        let heard = std.sync.Channel.unbounded<Event>()
+        let windows = std.sync.Channel.unbounded<u64>()
+        let assets = assets_dir()
+        let cache = "${std.sys.home_dir() ?? "."}/.cache/timbre-blood/covers"
+        let config = "${std.sys.home_dir() ?? "."}/.config/timbre-blood"
+        let sound_dir = "${std.sys.home_dir() ?? "."}/.local/share/timbre-blood/soloist"
+        scope {
+            let account = fork { account_worker("${config}/tokens.json", jobs, events) }
+            let player = fork { account_worker("${config}/tokens.json", controls, events) }
+            let desktop = fork { desktop_worker(buses, desks, events) }
+            // Several, so one slow picture holds up no other.
+            let art = fork { media_worker(assets, cache, media, events) }
+            let more_art = fork { media_worker(assets, cache, media, events) }
+            let most_art = fork { media_worker(assets, cache, media, events) }
+            let speaker = fork { play_sound(sound_dir, sound, events) }
+            let lore = fork { facts_worker(facts, events) }
+            let guide = fork { catalog_worker(catalog, events) }
+            let waking = fork { relay(events, heard, windows) }
+            open_window(assets, config, jobs, controls, media, sound, facts, catalog, desks, bell, heard, windows)
+            std.sync.Channel.close(windows)
+            std.sync.Channel.close(catalog)
+            std.sync.Channel.close(controls)
+            std.sync.Channel.close(desks)
+            if bell is .Some(b) { b.wake() }
+            std.sync.Channel.close(jobs)
+            std.sync.Channel.close(media)
+            std.sync.Channel.close(sound)
+            std.sync.Channel.close(facts)
+            std.tasks.Task.join_ok(move account)
+            std.tasks.Task.join_ok(move player)
+            std.tasks.Task.join_ok(move desktop)
+            std.tasks.Task.join_ok(move art)
+            std.tasks.Task.join_ok(move more_art)
+            std.tasks.Task.join_ok(move most_art)
+            std.tasks.Task.join_ok(move speaker)
+            std.tasks.Task.join_ok(move lore)
+            std.tasks.Task.join_ok(move guide)
+            std.sync.Channel.close(events)
+            std.tasks.Task.join_ok(move waking)
+        }
+        std.sync.Channel.release(move jobs)
+        std.sync.Channel.release(move controls)
+        std.sync.Channel.release(move desks)
+        let unused = std.sync.Channel.into_vec(move buses)
+        for bus in move unused { bus.close() }
+        std.sync.Channel.release(move media)
+        std.sync.Channel.release(move sound)
+        std.sync.Channel.release(move facts)
+        std.sync.Channel.release(move catalog)
+        std.sync.Channel.release(move events)
+        std.sync.Channel.release(move heard)
+        std.sync.Channel.release(move windows)
+    }
+    if move bell is .Some(b) { b.release() }
+    0
+}
+
+fn play_sound(dir: str, jobs: std.sync.Channel<Job>, events: std.sync.Channel<Event>) needs {
+    http.HostLookup, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.TlsRoots
+} {
+    provide { http.tls.Live } { sound_worker(dir, jobs, events) }
+}
+
+/// Runs the window. The channels are where each worker takes its jobs from. `bell` wakes the one that
+/// takes from `desks`.
+fn open_window(
+    assets: str, config: str, jobs: std.sync.Channel<Job>, controls: std.sync.Channel<Job>, media: std.sync.Channel<Job>
+    sound: std.sync.Channel<Job>, facts: std.sync.Channel<Job>, catalog: std.sync.Channel<Job>
+    desks: std.sync.Channel<Desk>, bell: Option<std.sys.Waker>, events: std.sync.Channel<Event>, windows: std.sync.Channel<u64>
+)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process }
+{
+    let settings = "${config}/settings.json"
+    let cache = "${config}/cache.json"
+    let source = theme_source()
+    let written = try { std.sys.Fs.read_text(settings)? } catch { _ => "" }
+    // Settings that can't be read are put aside, as the next change writes over them.
+    if written.len() > 0 && !Prefs.can_read(written) { let _ = save("${settings}.unread", written) }
+    let prefs = Prefs.read(written)
+    let kept = prefs.clone()
+    let worn = Outfit { look: prefs.look }
+    let s = State {
+        theme: worn.palette(source), desktop: Palette.of(.Omarchy, source), desktop_name: theme_name(), prefs: move prefs
+        kept: Kept.read(try { std.sys.Fs.read_text(cache)? } catch { _ => "" })
+    }
+    s.jobs.push(.Start)
+    s.sound.push(.StartSound)
+
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    let ready = false
+    let theme_ns: u64 = 0
+    let kept_ns = std.sys.Clock.now()
+    let desk = Desk {}
+    let hidden = false
+    let due = Option<u64>.Some(0)
+    // The first turn opens the window, and there is work waiting for that.
+    r.wake_now()
+    // Each turn sleeps until the user, a worker or `due` ends it. A click may come long after the
+    // last turn, so it is told the time first.
+    while r.next(mut s, shell, draw_window, |mut s, move msg, mut cmds| {
+        s.now_ns = std.sys.Clock.now()
+        update(mut s, move msg, mut cmds)
+    }) {
+        point(mut r)
+        let now = std.sys.Clock.now()
+        s.now_ns = now
+        s.day = (std.sys.Clock.wall().ns / DAY_NS).to_u64()
+        if !windows.is_closed() {
+            let _ = windows.send(r.window_handle(ui.app.MAIN))
+            std.sync.Channel.close(windows)
+        }
+        if due is .Some(ns) && now >= ns { r.send(mut s, ui.app.MAIN, .Clock(now), update) }
+        let outfit = s.outfit(worn)
+        let changed = !ready || outfit != worn
+        if now - theme_ns >= THEME_NS {
+            theme_ns = now
+            let latest = theme_source()
+            if latest != source {
+                source = move latest
+                changed = true
+            }
+        }
+        if changed {
+            worn = outfit
+            let p = worn.palette(source)
+            if worn.look is .Omarchy { p.round = desktop_round() }
+            if ready { s.wear(p, now) } else { s.theme = p }
+            s.desktop = Palette.of(.Omarchy, source)
+            s.desktop_name = theme_name()
+            if !ready { ready = load_icons(mut r, mut s, assets) }
+            r.invalidate_all()
+        }
+        if s.fade_on(now) { r.invalidate_all() }
+        let arrived: Vec<Event> = []
+        let _ = events.drain(mut arrived)
+        for event in move arrived {
+            match move event {
+                .Say(msg) => r.send(mut s, ui.app.MAIN, move msg, update)
+                .Cover { url, art } => load_cover(mut r, mut s, url, art)
+            }
+        }
+        drop_covers(mut r, mut s)
+        for job in std.mem.take(mut s.jobs) {
+            let next = job.clone()
+            let _ = if s.guest() && is_catalog(job) { catalog.send(move next) }
+                else if is_media(job) { media.send(move next) }
+                else if is_fact(job) { facts.send(move next) }
+                else if is_control(job) { controls.send(move next) }
+                else { jobs.send(move next) }
+        }
+        for job in std.mem.take(mut s.sound) { let _ = sound.send(job.clone()) }
+        if std.Option.take(mut s.clipboard) is .Some(text) {
+            let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.clipboard_write(text) }
+        }
+        if s.prefs != kept {
+            kept = s.prefs.clone()
+            if !save(settings, kept.write()) {
+                s.say("Your settings couldn’t be saved")
+                r.invalidate_all()
+            }
+        }
+        let told = s.desk(std.sys.Clock.wall().ns / 1_000_000)
+        let (changed, moved) = told.differs(desk)
+        if changed || moved {
+            desk = told.clone()
+            let _ = desks.send(move told)
+            if bell is .Some(b) { b.wake() }
+        }
+        // A window that is shown again comes to the front, so one that only lies behind goes first.
+        if s.hidden != hidden || s.raised {
+            let shown = !s.hidden
+            let _ = r.with_window(ui.app.MAIN) { mut w =>
+                w.set_visible(false)
+                if shown { w.set_visible(true) }
+            }
+            if s.hidden { save_kept(s, cache) } else { r.invalidate_all() }
+            hidden = s.hidden
+            s.raised = false
+        }
+        if s.kept is .None && now - kept_ns >= 60 * SECOND {
+            kept_ns = now
+            save_kept(s, cache)
+        }
+        s.dancing = has_canvas(mut r)
+        due = s.next_due()
+        let rest = std.num.min<u64>(due ?? theme_ns + THEME_NS, theme_ns + THEME_NS)
+        if s.fade is .Some(_) { rest = now + FADE_STEP_NS } else if has_work(mut r) {
+            // Shows what changed, then comes back at once to see what the pointer is on now.
+            r.wake_now()
+        }
+        let after = std.sys.Clock.now()
+        r.set_idle_wait_ms(if rest > after { (rest - after + 999_999) / 1_000_000 } else { 0 })
+    }
+    save_kept(s, cache)
+}
+
+/// Keeps what is on screen for the next start, or forgets it once the user has signed out.
+fn save_kept(s: State, file: str) needs { std.sys.Fs } {
+    if s.session is .Starting { return }
+    if s.keep() is .Some(kept) { let _ = save(file, kept.write()) } else { discard(file) }
+}
+
+/// Writes `file` whole or not at all. False when it couldn't.
+fn save(file: str, text: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(file) ?? ".")?
+        std.sys.Fs.write_atomic(file, text)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Whether the window has something to draw anew.
+fn has_work(mut r: ui.app.Runner<ui.app.Main, Msg>) -> bool {
+    let .Some(at) = r.find_slot(ui.app.MAIN) else { return false }
+    let .Some(slot) = r.take_slot(at) else { return false }
+    let out = slot.session.has_work()
+    r.restore_slot(at, move slot)
+    out
+}
+
+/// Whether anything on screen is drawn anew as time passes. Only the bars beside the song are.
+fn has_canvas(mut r: ui.app.Runner<ui.app.Main, Msg>) -> bool {
+    let .Some(at) = r.find_slot(ui.app.MAIN) else { return false }
+    let .Some(slot) = r.take_slot(at) else { return false }
+    let out = slot.session.scene.slab.v.decl.canvases.len() > 0
+    r.restore_slot(at, move slot)
+    out
+}
+
+/// Gives the pointer the cursor of what it is on.
+fn point(mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost } {
+    let .Some(at) = r.find_slot(ui.app.MAIN) else { return }
+    if r.take_slot(at) is .Some(slot) {
+        let _ = slot.sh.set_cursor(cursor_at(slot.session.scene))
+        r.restore_slot(at, move slot)
+    }
+}
+
+/// Puts the icons on the GPU. False until the window is open.
+pub fn load_icons(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, assets: str) -> bool needs { ui.WindowHost, std.sys.Fs } {
+    let icons = paint_icons(assets)
+    r.with_window(ui.app.MAIN) { mut w =>
+        for (key, art) in icons {
+            s.icons.insert(key.clone(), w.upload_image(art.rgba.view_of(), art.w, art.h))
+        }
+    }
+}
+
+/// Lets go of the covers that aren't needed any more.
+fn drop_covers(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { ui.WindowHost } {
+    let old = s.forget_covers()
+    if old.len() == 0 { return }
+    let _ = r.with_window(ui.app.MAIN) { mut w => for cover in old { w.release_image(cover.image) } }
+    // What is already drawn for the next frame may still have them.
+    r.invalidate_all()
+}
+
+/// Puts a cover on the GPU, in place of those that aren't needed any more.
+pub fn load_cover(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, url: str, art: Pixels) needs { ui.WindowHost } {
+    let image = ui.ImageId { raw: 0 }
+    drop_covers(mut r, mut s)
+    let _ = r.with_window(ui.app.MAIN) { mut w => image = w.upload_image(art.rgba.view_of(), art.w, art.h) }
+    let _ = r.send(mut s, ui.app.MAIN, .GotCover { url: url.clone(), cover: Cover { image, ratio: art.ratio, tones: art.tones } }, update)
+}
+
+/// How often to look whether the desktop has another theme.
+const THEME_NS: u64 = 2 * SECOND
+const FADE_STEP_NS: u64 = SECOND / 60
+const DAY_NS: i64 = 86_400_000_000_000
+
+pub fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    let size = ui.app.Size { w: s.w, h: s.h }
+    sh.window_with(ui.app.MAIN, "Timbre Blood", ui.app.WindowSpec { kind: .Standard { initial_size: size, min: .Some(ui.app.Size { w: 900.0, h: 600.0 }) }, capacity: 16_384 })
+    sh.on_close(.Close)
+    sh.on_change { info => .Resized { w: info.w, h: info.h } }
+}
+
+/// The icons and the pictures of categories: `TIMBRE_ASSETS`, or beside the build in this repository.
+pub fn assets_dir() -> str needs { std.sys.Env, std.sys.Process } {
+    if std.sys.Env.var("TIMBRE_ASSETS") is .Some(dir) { return dir }
+    let exe = try { std.sys.Process.self_path()? } catch { _ => return "app/assets" }
+    let cut = try { exe.rfind("/bin/")? } catch { _ => return "app/assets" }
+    "${exe[0..cut]}/app/assets"
+}
+
+/// How round Hyprland makes windows, so that the app's own corners match them.
+fn desktop_round() -> f32 needs { std.sys.Process } {
+    let ask = std.sys.command("hyprctl")
+    for arg in ["getoption", "decoration:rounding"] { ask.args.push(arg.clone()) }
+    ask.timeout_ns = SECOND
+    let said = try { std.sys.Process.run(ask)? } catch { _ => return ROUND }
+    for line in std.text.split(said.stdout, "\n") {
+        if line.starts_with("int: ") && number(line[5..line.len()].trim()) is .Some(n) { return std.num.min<u64>(n, ROUND.to_u64()).to_f32() }
+    }
+    ROUND
+}
+
+/// What the desktop's theme is called.
+fn theme_name() -> str needs { std.sys.Fs, std.sys.Env } {
+    let home = std.sys.home_dir() ?? ""
+    for path in ["${home}/.local/state/omarchy/current/theme.name", "${home}/.config/omarchy/current/theme.name"] {
+        let text = try { std.sys.Fs.read_text(path)? } catch { _ => continue }
+        return title_case(text.trim().replace("-", " "))
+    }
+    ""
+}
+
+/// The current Omarchy theme, or nothing on other desktops.
+pub fn theme_source() -> str needs { std.sys.Fs, std.sys.Env } {
+    let home = std.sys.home_dir() ?? ""
+    for path in ["${home}/.local/state/omarchy/current/theme/colors.toml", "${home}/.config/omarchy/current/theme/colors.toml"] {
+        let text = try { std.sys.Fs.read_text(path)? } catch { _ => continue }
+        return text
+    }
+    ""
+}
+
+pub fn draw_window(_id: ui.app.Main, s: State, mut v: ui.View<Msg>) { draw(s, mut v) }

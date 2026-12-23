@@ -1,0 +1,297 @@
+/// What open databases know of artists and songs: Wikidata, MusicBrainz and Wikipedia. The rules are
+/// the Go app's (`internal/artistinfo`).
+namespace timbre
+
+const WIKIDATA: str = "https://www.wikidata.org/w/api.php"
+const WIKIPEDIA: str = "https://en.wikipedia.org"
+const MUSICBRAINZ: str = "https://musicbrainz.org"
+/// MusicBrainz asks for no more than one request a second.
+const PACE: u64 = 1_100_000_000
+const GENRES: u64 = 6
+const BIO: u64 = 1850
+
+/// What was looked up already, and when MusicBrainz was last asked.
+struct Library { artists: Map<str, About> = Map.new(), asked: u64 = 0 }
+
+pub fn facts_worker(jobs: std.sync.Channel<Job>, events: std.sync.Channel<Event>) needs { http.Client, std.sys.Clock } {
+    let known = Library {}
+    loop {
+        let job = try { jobs.recv()? } catch { _ => return }
+        if jobs.is_closed() { return }
+        match move job {
+            .About(card) => {
+                let about = known.about(card.id, card.title)
+                let _ = events.send(.Say(.GotAbout { id: card.id.clone(), about: move about }))
+            }
+            .Facts(track) => {
+                let credits = known.credits(track)
+                let genres: Vec<str> = if track.artists.len() > 0 { known.about(track.artists[0].id, track.artists[0].name).genres } else { [] }
+                let _ = events.send(.Say(.GotFacts { uri: track.uri.clone(), facts: Facts { genres: move genres, credits: move credits } }))
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The JSON at `url`, or null when there is none to be had.
+fn look_up(url: str) -> std.json.Value needs { http.Client } {
+    let body = download(url)
+    try { std.json.Value.parse(std.text.from_utf8_lossy(body.view_of()))? } catch { _ => .Null }
+}
+
+/// Asks MusicBrainz at its pace, and once more when it is too busy to answer.
+fn Library.brainz(mut k: Library, path: str) -> std.json.Value needs { http.Client, std.sys.Clock } {
+    for _ in 0..2u64 {
+        let since = std.sys.Clock.now() - k.asked
+        if since < PACE { std.sys.Clock.sleep(std.time.millis(((PACE - since) / 1_000_000).to_i64())) }
+        k.asked = std.sys.Clock.now()
+        let said = look_up("${MUSICBRAINZ}/ws/2/${path}")
+        if !said.is_null() { return said }
+    }
+    .Null
+}
+
+// Artists
+
+fn Library.about(mut k: Library, id: str, name: str) -> About needs { http.Client, std.sys.Clock } {
+    let key = if id.len() > 0 { id } else { std.text.lower(name) }
+    if k.artists.lookup_str(key) is .Some(known) { return known.clone() }
+    let about = k.find_about(id, name)
+    k.artists.insert(key.clone(), about.clone())
+    about
+}
+
+fn Library.find_about(mut k: Library, id: str, name: str) -> About needs { http.Client, std.sys.Clock } {
+    let a = About {}
+    let entity: std.json.Value = .Null
+    if id.len() > 0 {
+        let query = "action=query&list=search&srlimit=1&format=json"
+        add_query(mut query, "srsearch", if id.starts_with(PUBLIC) { "haswbstatement:P2722=${id[PUBLIC.len()..id.len()]}" } else { "haswbstatement:P1902=${id}" })
+        let hits = items_at(look_up("${WIKIDATA}?${query}"), ["query", "search"])
+        if hits.len() > 0 {
+            let q = text_at(hits[0], ["title"])
+            entity = dig(look_up("${WIKIDATA}?action=wbgetentities&ids=${q}&props=descriptions%7Csitelinks%7Cclaims&languages=en&sitefilter=enwiki&format=json"), ["entities", q]) ?? .Null
+        }
+    }
+    a.summary = capital(text_at(entity, ["descriptions", "en", "value"]))
+    let page = text_at(entity, ["sitelinks", "enwiki", "title"])
+    let website = claim_text(entity, "P856")
+
+    let mbid = claim_text(entity, "P434")
+    if mbid.len() == 0 && name.len() > 0 {
+        let query = "limit=3&fmt=json"
+        add_query(mut query, "query", "artist:\"${name.replace("\"", "")}\"")
+        for hit in items_at(k.brainz("artist?${query}"), ["artists"]) {
+            if mbid.len() == 0 && std.text.lower(text_at(hit, ["name"])) == std.text.lower(name) { mbid = text_at(hit, ["id"]) }
+        }
+    }
+    if mbid.len() > 0 {
+        let artist = k.brainz("artist/${mbid}?inc=genres&fmt=json")
+        apply_artist(mut a, artist)
+    }
+    apply_entity(mut a, entity)
+
+    let wiki = if page.len() > 0 { page.clone() } else { name.clone() }
+    if wiki.len() > 0 {
+        let query = "action=query&prop=extracts&exintro=1&explaintext=1&redirects=1&format=json&formatversion=2"
+        add_query(mut query, "titles", wiki)
+        for found in items_at(look_up("${WIKIPEDIA}/w/api.php?${query}"), ["query", "pages"]) {
+            let text = text_at(found, ["extract"])
+            // A page found by name alone may be about something else.
+            if page.len() > 0 || sounds_musical(text) {
+                a.bio = shorten(text)
+                if a.bio.len() > 0 { a.links.push(("Wikipedia", "${WIKIPEDIA}/wiki/${text_at(found, ["title"]).replace(" ", "_")}")) }
+            }
+        }
+    }
+    if website.len() > 0 { a.links.push(("Official website", website)) }
+    if mbid.len() > 0 { a.links.push(("MusicBrainz", "${MUSICBRAINZ}/artist/${mbid}")) }
+    a
+}
+
+/// What MusicBrainz says, which goes before what Wikidata says.
+pub fn apply_artist(mut a: About, artist: std.json.Value) {
+    let voted: Vec<(u64, str)> = []
+    for g in items_at(artist, ["genres"]) { voted.push((number_at(g, ["count"]) ?? 0, text_at(g, ["name"]))) }
+    voted.sort_by { (x: (u64, str), y: (u64, str)) -> Ordering => y.0.cmp(x.0) }
+    for (_, name) in voted { add_genre(mut a, name) }
+    let area = text_at(artist, ["area", "name"])
+    let begin = text_at(artist, ["begin-area", "name"])
+    a.origin = if begin.len() > 0 && area.len() > 0 && begin != area { "${begin}, ${area}" } else if begin.len() > 0 { begin } else { area }
+    a.kind = text_at(artist, ["type"])
+    let from = year_in(text_at(artist, ["life-span", "begin"]))
+    let to = year_in(text_at(artist, ["life-span", "end"]))
+    if from.len() == 0 { return }
+    if a.kind == "Person" {
+        a.active_label = if to.len() > 0 { "Lifespan" } else { "Born" }
+        a.active = if to.len() > 0 { "${from} – ${to}" } else { from }
+    } else { a.active = "${from} – ${if to.len() > 0 { to } else { "present" }}" }
+}
+
+/// Fills in from Wikidata what MusicBrainz left empty.
+fn apply_entity(mut a: About, entity: std.json.Value) needs { http.Client } {
+    if entity.is_null() { return }
+    let works = claim_year(entity, "P2031")
+    if works.len() > 0 {
+        let end = claim_year(entity, "P2032")
+        if end.len() == 0 { end = claim_year(entity, "P570") }
+        a.active_label = "Active"
+        a.active = "${works} – ${if end.len() > 0 { end } else { "present" }}"
+    } else if a.active.len() == 0 {
+        let formed = claim_year(entity, "P571")
+        let ended = claim_year(entity, "P576")
+        if formed.len() > 0 { a.active = "${formed} – ${if ended.len() > 0 { ended } else { "present" }}" }
+    }
+    let genres: Vec<str> = if a.genres.len() == 0 { claim_items(entity, "P136", GENRES) } else { [] }
+    let places: Vec<str> = []
+    if a.origin.len() == 0 { for p in ["P740", "P495", "P19", "P27"] { if places.len() < 2 { for q in claim_items(entity, p, 1) { if !places.contains(q) { places.push(q.clone()) } } } } }
+    let ids = genres.clone()
+    for q in places { ids.push(q.clone()) }
+    if ids.len() == 0 { return }
+    let named = look_up("${WIKIDATA}?action=wbgetentities&ids=${std.text.join(ids, "%7C")}&props=labels&languages=en&format=json")
+    for q in genres { add_genre(mut a, text_at(named, ["entities", q.clone(), "labels", "en", "value"])) }
+    let words: Vec<str> = [text_at(named, ["entities", q.clone(), "labels", "en", "value"]) for q in places]
+    if words.len() > 0 { a.origin = std.text.join([w.clone() for w in words if w.len() > 0], ", ") }
+}
+
+fn claims(entity: std.json.Value, property: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for c in items_at(entity, ["claims", property.clone()]) { if dig(c, ["mainsnak", "datavalue", "value"]) is .Some(v) { out.push(v.clone()) } }
+    out
+}
+
+fn claim_text(entity: std.json.Value, property: str) -> str {
+    for v in claims(entity, property) { if v.as_str() is .Some(text) { return text.clone() } }
+    ""
+}
+
+fn claim_year(entity: std.json.Value, property: str) -> str {
+    for v in claims(entity, property) { return year_in(text_at(v, ["time"]).replace("+", "")) }
+    ""
+}
+
+fn claim_items(entity: std.json.Value, property: str, most: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for v in claims(entity, property) {
+        let id = text_at(v, ["id"])
+        if id.len() > 0 && out.len() < most { out.push(move id) }
+    }
+    out
+}
+
+fn year_in(date: str) -> str { if date.len() >= 4 && number(date[0..4]) is .Some(_) { date[0..4].clone() } else { "" } }
+
+fn add_genre(mut a: About, name: str) {
+    if name.len() == 0 || name.len() > 36 || a.genres.len() >= GENRES { return }
+    let titled = title_case(name)
+    if !a.genres.contains(titled) { a.genres.push(titled) }
+}
+
+/// `hip hop` as `Hip Hop`, and `r&b` as `R&B`.
+pub fn title_case(text: str) -> str {
+    let out: Vec<u8> = []
+    let start = true
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let small = c >= 97u8 && c <= 122u8
+        out.push(if start && small { c - 32u8 } else { c })
+        start = c == 32u8 || c == 45u8 || c == 38u8 || c == 47u8
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+fn capital(text: str) -> str { if text.len() > 0 && text.byte(0) < 128u8 { "${std.text.upper(text[0..1])}${text[1..text.len()]}" } else { text.clone() } }
+
+fn sounds_musical(text: str) -> bool {
+    let low = std.text.lower(text)
+    for word in ["singer", "band", "rapper", "musician", "songwriter", "producer", "dj", "composer", "musical"] { if low.contains(word) { return true } }
+    false
+}
+
+/// At most three paragraphs, ending at the end of a sentence.
+pub fn shorten(text: str) -> str {
+    let kept: Vec<str> = []
+    let size: u64 = 0
+    for raw in std.text.split(text, "\n") {
+        let para = raw.trim()
+        if para.len() == 0 || kept.len() >= 3 || size >= BIO { continue }
+        if size + para.len() <= BIO {
+            kept.push(para.clone())
+            size += para.len()
+            continue
+        }
+        let end: u64 = 0
+        for i in 0..BIO - size { if para.byte(i) == 46u8 && (i + 1 >= para.len() || para.byte(i + 1) == 32u8) { end = i + 1 } }
+        if end > 0 { kept.push(para[0..end].clone()) }
+        size = BIO
+    }
+    std.text.join(kept, "\n\n")
+}
+
+// Songs
+
+/// Who wrote, produced and played on `track`, the writers first.
+fn Library.credits(mut k: Library, track: Track) -> Vec<Credit> needs { http.Client, std.sys.Clock } {
+    let title = clean_title(track.title)
+    let artist = if track.artists.len() > 0 { track.artists[0].name.clone() } else { track.artist.clone() }
+    if title.len() == 0 || artist.len() == 0 { return [] }
+    let query = "limit=5&fmt=json"
+    add_query(mut query, "query", "recording:\"${title.replace("\"", "\\\"")}\" AND artist:\"${artist.replace("\"", "\\\"")}\"")
+    let id = ""
+    let exact = false
+    for hit in items_at(k.brainz("recording?${query}"), ["recordings"]) {
+        let same = std.text.lower(clean_title(text_at(hit, ["title"]))) == std.text.lower(title)
+        if id.len() == 0 || (same && !exact) { id = text_at(hit, ["id"]) }
+        exact = exact || same
+    }
+    if id.len() == 0 { return [] }
+    credits_of(k.brainz("recording/${id}?inc=artist-rels+work-rels+work-level-rels&fmt=json"))
+}
+
+pub fn credits_of(recording: std.json.Value) -> Vec<Credit> {
+    let out: Vec<Credit> = []
+    let relations = items_at(recording, ["relations"])
+    for r in items_at(recording, ["relations"]) { for inner in items_at(r, ["work", "relations"]) { relations.push(inner.clone()) } }
+    for r in relations {
+        let name = text_at(r, ["artist", "name"])
+        let role = role_of(text_at(r, ["type"]), [a.as_str() ?? "" for a in items_at(r, ["attributes"])])
+        if name.len() == 0 || role.len() == 0 { continue }
+        let known = false
+        for c in mut out {
+            if c.name != name { continue }
+            known = true
+            if !c.roles.contains(role) { c.roles.push(role.clone()) }
+        }
+        if !known { out.push(Credit { name, roles: [role] }) }
+    }
+    for c in mut out { c.roles.sort_by { (a: str, b: str) -> Ordering => rank(a).cmp(rank(b)) } }
+    out.sort_by { (a: Credit, b: Credit) -> Ordering => rank(a.roles[0]).cmp(rank(b.roles[0])) }
+    out
+}
+
+fn role_of(kind: str, details: Vec<str>) -> str {
+    match kind {
+        "composer" => "Composer", "lyricist" => "Lyricist", "writer" => "Writer"
+        "producer" => if details.any({ d => d.contains("co-") || d == "co" }) { "Co-Producer" } else { "Producer" }
+        "arranger" | "instrument arranger" | "vocal arranger" => "Arranger"
+        "mix" => "Mixing", "mastering" => "Mastering", "recording" | "engineer" | "audio" | "balance" => "Engineer"
+        "vocal" => "Vocals", "instrument" => if details.len() > 0 { title_case(details[0]) } else { "Instruments" }
+        "programming" => "Programming"
+        _ => ""
+    }
+}
+
+fn rank(role: str) -> u64 {
+    match role {
+        "Composer" => 1, "Lyricist" => 2, "Writer" => 3, "Producer" | "Co-Producer" => 4, "Arranger" => 5
+        "Vocals" => 6, "Mixing" => 7, "Mastering" => 8, "Engineer" => 9, _ => 10
+    }
+}
+
+/// The song's own name, without who features on it or which release it is from.
+pub fn clean_title(title: str) -> str {
+    let end = title.len()
+    let low = std.text.lower(title)
+    for mark in [" (feat.", " (ft.", " [feat.", " (with ", " - remastered", " - radio edit"] { if find(low, mark) is .Some(at) { if at > 0 && at < end { end = at } } }
+    title[0..end].trim().clone()
+}

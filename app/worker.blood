@@ -1,0 +1,275 @@
+/// Background work. Tasks take jobs from channels and send back events. Two talk to Spotify, one
+/// for pages and one for what plays, each in order, and others load covers and lyrics, so nothing
+/// slow holds up a button. One in `soloist.blood` plays on this computer, one in `facts.blood` looks
+/// things up about the music, slowly, as those sites ask, and one in `desktop.blood` answers media
+/// keys and the tray. One in `deezer.blood` fills the pages while no account is connected.
+namespace timbre
+
+pub enum Event {
+    Say(Msg)
+    Cover { url: str, art: Pixels }
+}
+
+const LRCLIB: str = "https://lrclib.net/api"
+const AGENT: str = "Timbre-Blood/0.1"
+
+pub fn is_media(job: Job) -> bool { job is .Lyrics(_) | .Cover(_) }
+/// Those for what plays now.
+pub fn is_control(job: Job) -> bool {
+    job is .Sync | .Queue | .Play { .. } | .Resume(_) | .Skip { .. } | .Seek(_) | .Volume(_) | .Shuffle(_) | .Repeat(_) | .Enqueue(_) | .Devices | .Transfer { .. } | .IsLiked(_)
+}
+pub fn is_fact(job: Job) -> bool { job is .Facts(_) | .About(_) }
+
+pub fn account_worker(file: str, jobs: std.sync.Channel<Job>, events: std.sync.Channel<Event>)
+    needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random }
+{
+    let account = Account { file: file.clone() }
+    loop {
+        let job = try { jobs.recv()? } catch { _ => return }
+        let control = is_control(job)
+        // The other worker may have signed in, or renewed the sign-in, since.
+        if control { account.load() }
+        let changes = job is .AddTo { .. } | .RemoveFrom { .. } | .Like { .. }
+        let signing_in = job is .SignIn
+        let for_tile = job is .Tile(_)
+        let said = try { account_job(mut account, jobs, move job)? } catch {
+            ApiError.SignedOut => {
+                account.tokens = .None
+                .Some(if signing_in { Msg.Session(.SignedOut) } else { .Ended })
+            }
+            e => {
+                let not_theirs = changes && e is .Status { code, .. } && code == 403
+                let text = if not_theirs { "You can only change your own playlists" } else { e.message() }
+                .Some(if changes { Msg.Undone(text) } else if for_tile { .NoTile } else if control { .Missed(text) } else { .Failed(text) })
+            }
+        }
+        if move said is .Some(msg) { let _ = events.send(.Say(move msg)) }
+    }
+}
+
+pub fn account_job(mut account: Account, jobs: std.sync.Channel<Job>, move job: Job) -> Option<Msg>
+    needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random } fails { ApiError }
+{
+    match move job {
+        .Start => {
+            account.load()
+            return .Some(.Session(if account.tokens is .Some(_) { .Ready } else { .SignedOut }))
+        }
+        .SignIn => {
+            account.keep(sign_in(jobs)?)
+            return .Some(.Session(.Ready))
+        }
+        .Sync => return .Some(.GotPlayback(load_playback(mut account)?))
+        .SignOut => {
+            account.clear()
+            return .Some(.Session(.SignedOut))
+        }
+        .Me => {
+            let (name, photo) = load_me(mut account)?
+            return .Some(.GotMe { name, photo })
+        }
+        .Shelf(kind) => return .Some(.GotShelf { kind, cards: load_shelf(mut account, kind)? })
+        .Recent => {
+            let (cards, tracks) = load_recent(mut account)?
+            return .Some(.GotRecent { cards, tracks })
+        }
+        .Top => {
+            let month = load_top(mut account, "short_term")?
+            let years = load_top(mut account, "medium_term")?
+            for t in load_top(mut account, "long_term")? { years.push(t.clone()) }
+            return .Some(.GotTop { month: move month, years: move years })
+        }
+        .NewReleases(artists) => return .Some(.GotNew(load_new(mut account, artists.view_of())?))
+        .Latest(shows) => return .Some(.GotLatest(load_latest(mut account, shows.view_of())?))
+        .Open(card) => {
+            let full = load_card(mut account, card)?
+            let tracks = load_tracks(mut account, full)?
+            return .Some(.GotTracks { of: card, full: move full, tracks: move tracks })
+        }
+        .People(ids) => return .Some(.GotPeople(load_people(mut account, ids.view_of())?))
+        .Episode(track) => return .Some(.GotEpisode(load_episode(mut account, track)?))
+        .Similar { track, genre } => {
+            let tracks = load_similar(mut account, track, genre)?
+            return .Some(.GotSimilar { uri: track.uri.clone(), tracks: move tracks })
+        }
+        .Releases(card) => {
+            let cards = load_releases(mut account, card)?
+            return .Some(.GotReleases { of: card, cards: move cards })
+        }
+        .Search(query) => {
+            let found = search(mut account, query)?
+            return .Some(.GotFound { query, found: move found })
+        }
+        .SearchMore { query, tab, from } => {
+            let found = search_more(mut account, query, tab, from)?
+            return .Some(.GotMore { query, tab, found: move found })
+        }
+        .SearchArtist { artist, query } => {
+            let found = search_artist(mut account, artist, query)?
+            return .Some(.GotInArtist { query, found: move found })
+        }
+        .SearchPodcasts(query) => {
+            let found = search_podcasts(mut account, query)?
+            return .Some(.GotPodcasts { query, found: move found })
+        }
+        .Browse(at) => return .Some(.GotBrowse { at, found: load_browse(mut account, BROWSE[at])? })
+        .Tile(at) => return .Some(.GotTile { at, covers: load_tile(mut account, BROWSE[at])? })
+        .Devices => return .Some(.GotDevices(load_devices(mut account)?))
+        .Transfer { id, play } => transfer(mut account, id, play)?
+        .IsLiked(uris) => {
+            let liked = load_liked(mut account, uris.view_of())?
+            return .Some(.GotLiked { uris, liked: move liked })
+        }
+        .Like { uris, on } => set_liked(mut account, uris.view_of(), on)?
+        .AddTo { playlist, uris } => {
+            add_to_playlist(mut account, playlist.id, uris.view_of())?
+            return .Some(.GotPlaylist { playlist, added: uris.len() })
+        }
+        .RemoveFrom { playlist, uris } => remove_from_playlist(mut account, playlist.id, uris.view_of())?
+        .NewPlaylist { name, uris } => {
+            let made = new_playlist(mut account, name)?
+            if uris.len() > 0 { add_to_playlist(mut account, made.id, uris.view_of())? }
+            return .Some(.GotPlaylist { playlist: move made, added: uris.len() })
+        }
+        .Queue => return .Some(.GotQueue(load_queue(mut account)?))
+        .Play { context, uri, rest, here } => {
+            if context == "liked" && uri.len() == 0 {
+                let songs = load_tracks(mut account, Card { kind: .Liked, id: "", title: "" })?
+                if songs.len() == 0 { return .None }
+                uri = songs[0].uri.clone()
+                rest = [t.uri.clone() for t in songs[1..std.num.min<u64>(songs.len(), 50)]]
+                context = ""
+            }
+            if here { return if play_here(mut account, play_body(context, uri, rest))? { .None } else { .Some(.NotHere(uri.clone())) } }
+            command(mut account, .Put, "/me/player/play", play_body(context, uri, rest))?
+        }
+        .Resume(on) => command(mut account, .Put, if on { "/me/player/play" } else { "/me/player/pause" }, "")?
+        .Skip { forward } => command(mut account, .Post, if forward { "/me/player/next" } else { "/me/player/previous" }, "")?
+        .Seek(ms) => command(mut account, .Put, "/me/player/seek?position_ms=${ms}", "")?
+        .Volume(percent) => command(mut account, .Put, "/me/player/volume?volume_percent=${percent}", "")?
+        .Shuffle(on) => command(mut account, .Put, "/me/player/shuffle?state=${on}", "")?
+        .Repeat(mode) => {
+            let state = match mode { .Off => "off", .All => "context", .One => "track" }
+            command(mut account, .Put, "/me/player/repeat?state=${state}", "")?
+        }
+        .Enqueue(uri) => command(mut account, .Post, "/me/player/queue?uri=${uri}", "")?
+        .OpenPage(url) => open_page(url)?
+        .Chart | .Lyrics(_) | .Cover(_) | .Facts(_) | .About(_) | .StartSound | .SetUpSound(_) | .UpdateSound | .StopSound | .PairAgain | .Activate | .PlayHere(_) => {}
+    }
+    .None
+}
+
+/// A picture that comes with the app: that of a browse category, until it has a cover.
+pub fn local_art(assets: str, url: str) -> Option<Pixels> needs { std.sys.Fs } {
+    if !url.starts_with("browse:") { return .None }
+    let art = read_drawing(read_file("${assets}/browse/${url[7..url.len()]}.svg").view_of())?
+    .Some(art.sleeve())
+}
+
+/// A picture from the web, kept in the folder `cache` for next time, `most` pixels wide at most.
+fn web_art(cache: str, url: str, most: u64) -> Option<Pixels> needs { http.Client, std.sys.Fs } {
+    let file = "${cache}/${std.enc.base64_str(std.crypto.sha256(url), .UrlNoPad)}"
+    if read_cover(read_file(file).view_of(), most) is .Some(art) { return .Some(art.clone()) }
+    let bytes = download(url)
+    let art = read_cover(bytes.view_of(), most)
+    if art is .Some(_) {
+        try {
+            std.sys.Fs.make_dir_all(cache)?
+            std.sys.Fs.write_atomic(file, bytes.view_of())?
+        } catch { std.sys.IoError { .. } => {} }
+    }
+    art
+}
+
+/// The cover on a browse tile.
+fn sleeve_art(cache: str, url: str) -> Option<Pixels> needs { http.Client, std.sys.Fs } {
+    let art = web_art(cache, url[SLEEVED.len()..url.len()], widest(url))?
+    .Some(art.sleeve())
+}
+
+pub fn media_worker(assets: str, cache: str, jobs: std.sync.Channel<Job>, events: std.sync.Channel<Event>) needs { http.Client, std.sys.Fs } {
+    loop {
+        let job = try { jobs.recv()? } catch { _ => return }
+        match move job {
+            .Lyrics(track) => {
+                let lyrics = find_lyrics(track)
+                let _ = events.send(.Say(.GotLyrics { uri: track.uri.clone(), lyrics: move lyrics }))
+            }
+            .Cover(url) => {
+                let art = if url.starts_with("http") { web_art(cache, url, widest(url)) }
+                    else if url.starts_with(WIDE) { web_art(cache, url[WIDE.len()..url.len()], widest(url)) }
+                    else if url.starts_with(SLEEVED) { sleeve_art(cache, url) }
+                    else { local_art(assets, url) }
+                if move art is .Some(art) { let _ = events.send(.Cover { url: url.clone(), art: move art }) }
+            }
+            _ => {}
+        }
+    }
+}
+
+@derive(std.Json) struct LyricsReply {
+    @std.Json(default: true, rename: "syncedLyrics") synced: Option<str>
+    @std.Json(default: true, rename: "plainLyrics") plain: Option<str>
+    @std.Json(default: true) instrumental: bool
+    @std.Json(default: true) duration: f64
+}
+
+/// Looks a song up on LRCLIB: the exact recording, or else whichever is most like it.
+pub fn find_lyrics(t: Track) -> Lyrics needs { http.Client } {
+    let artist = t.artist[0..find(t.artist, ", ") ?? t.artist.len()]
+    let query = "?"
+    add_query(mut query, "artist_name", artist)
+    add_query(mut query, "track_name", t.title)
+    let exact = "${LRCLIB}/get${query}"
+    add_query(mut exact, "album_name", t.album)
+    add_query(mut exact, "duration", "${(t.ms + 500) / 1000}")
+
+    let .Some(first) = ask_lyrics(exact) else { return .Unreachable }
+    let found = try { lyrics_of(std.json.decode<LyricsReply>(first)?) } catch { _ => .Missing }
+    if !(found is .Missing) { return found }
+    let .Some(more) = ask_lyrics("${LRCLIB}/search${query}") else { return .Unreachable }
+    let best: i64 = 0
+    for r in try { std.json.decode<Vec<LyricsReply>>(more)? } catch { _ => [] } {
+        let other = lyrics_of(r)
+        let score = likeness(other, (r.duration * 1000.0).to_i64() - t.ms.to_i64())
+        if score > best {
+            best = score
+            found = move other
+        }
+    }
+    found
+}
+
+/// How well lyrics suit a song: timed ones do best, as do those of a recording no longer or shorter.
+fn likeness(found: Lyrics, longer: i64) -> i64 {
+    let off = std.num.max<i64>(longer, 0 - longer)
+    let kind: i64 = match found { .Synced(_) => 140, .Plain(_) => 90, .Instrumental => 50, _ => return 0 }
+    kind + (if off <= 2000 { 40 } else if off <= 6000 { 20 } else if off > 15_000 { -30 } else { 0 })
+}
+
+fn lyrics_of(r: LyricsReply) -> Lyrics {
+    if r.synced is .Some(text) {
+        let lines = parse_lrc(text)
+        if lines.len() > 0 { return .Synced(move lines) }
+    }
+    if r.plain is .Some(text) { if text.trim().len() > 0 { return .Plain(std.text.split(text, "\n")) } }
+    if r.instrumental { .Instrumental } else { .Missing }
+}
+
+/// What LRCLIB says at `url`, empty when it knows no such song, or nothing when it can't be asked.
+fn ask_lyrics(url: str) -> Option<str> needs { http.Client } {
+    let req = try { http.ClientRequest.get(url).with_header("User-Agent", AGENT)? } catch { _ => return .None }
+    let reply = try { send(move req)? } catch { _ => return .None }
+    if reply.status == 404 { return .Some("") }
+    if reply.is_ok() { .Some(std.text.from_utf8_lossy(reply.body.view_of())) } else { .None }
+}
+
+/// The body at `url`, empty on any failure: covers are fine to go without.
+fn download(url: str) -> Vec<u8> needs { http.Client } {
+    let empty: Vec<u8> = []
+    let req = try { http.ClientRequest.get(url).with_header("User-Agent", AGENT)? } catch { _ => return empty }
+    let reply = try { send(move req)? } catch { _ => return empty }
+    if reply.is_ok() { reply.body.clone() } else { empty }
+}
+
+pub fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } { try { std.sys.Fs.read(path)? } catch { _ => [] } }

@@ -1,0 +1,109 @@
+/// What the user has set up, kept between runs in one file.
+namespace timbre
+
+@derive(Copy, Eq, std.Json) pub enum Look { Omarchy, AlbumArt, SpotifyDark, Daylight, Midnight }
+@derive(Copy, Eq, std.Json) pub enum Sort { Recent, Name, Count }
+@derive(Copy, Eq, std.Json) pub enum Group { All, Kinds, Playlists, Albums, Artists, Podcasts, Folders }
+/// The sidebar's rows below My Library.
+@derive(Copy, Eq, std.Json) pub enum Section { Pins, Playlists, Liked, Saves, Albums, Folders, Podcasts, Artists }
+/// The home page's shelves.
+@derive(Copy, Eq, std.Json) pub enum Shelf { Recent, New, Repeat, Artists, Playlists, Albums, Latest }
+
+@derive(Eq, std.Json) pub struct ShelfPref { shelf: Shelf, pinned: bool = false, hidden: bool = false }
+/// Playlists kept together. Spotify doesn't let apps see its own folders.
+@derive(Eq, std.Json) pub struct Folder { id: str, name: str, lists: Vec<str> = [] }
+
+@derive(Eq, std.Json)
+pub struct Prefs {
+    look: Look = .Omarchy
+    list_view: bool = false
+    sort: Sort = .Recent
+    group: Group = .All
+    unsynced: bool = false
+    lyric_size: f32 = 24.0
+    sections: Vec<Section> = []
+    pins_open: bool = false
+    playlists_open: bool = false
+    pins: Vec<Card> = []
+    folders: Vec<Folder> = []
+    shelves: Vec<ShelfPref> = []
+    searches: Vec<str> = []
+}
+
+const SECTIONS: [Section; 8] = [.Pins, .Playlists, .Liked, .Saves, .Albums, .Folders, .Podcasts, .Artists]
+const SHELVES: [(Shelf, bool); 7] = [(.Recent, true), (.New, true), (.Repeat, false), (.Artists, false), (.Playlists, false), (.Albums, false), (.Latest, false)]
+/// How many past searches are offered again.
+const SEARCHES: u64 = 10
+
+/// Reads what `Prefs.write` wrote. Anything missing or unreadable is as on the first run.
+pub fn Prefs.read(text: str) -> Prefs {
+    let p = try { std.json.decode<Prefs>(text)? } catch { _ => Prefs {} }
+    p.complete()
+    p
+}
+
+/// Whether `text` is settings this version understands.
+pub fn Prefs.can_read(text: str) -> bool {
+    try {
+        let _ = std.json.decode<Prefs>(text)?
+        true
+    } catch { _ => false }
+}
+
+pub fn Prefs.write(p: Prefs) -> str { std.json.encode<Prefs>(p) }
+
+/// Adds the sections and shelves this version has and the file doesn't know.
+pub fn Prefs.complete(mut p: Prefs) {
+    for section in SECTIONS { if !p.sections.contains(section) { p.sections.push(section) } }
+    for (shelf, pinned) in SHELVES { if !p.shelves.any({ x => x.shelf == shelf }) { p.shelves.push(ShelfPref { shelf, pinned }) } }
+    p.lyric_size = clamp(p.lyric_size, 16.0, 34.0)
+}
+
+/// The folder without the playlist `id`.
+fn Folder.without(f: Folder, id: str) -> Folder { Folder { id: f.id.clone(), name: f.name.clone(), lists: [held.clone() for held in f.lists if held != id] } }
+
+/// Puts what is at `from` where `to` is.
+pub fn shift<T>(mut list: Vec<T>, from: u64, to: u64) {
+    if from >= list.len() || to >= list.len() || from == to { return }
+    let item = list.remove(from) ?? return
+    let _ = list.insert(to, move item) ?? ()
+}
+
+pub fn Prefs.is_pinned(p: Prefs, card: Card) -> bool { p.pins.any { c => c.same(card) } }
+
+pub fn Prefs.toggle_pin(mut p: Prefs, card: Card) {
+    if p.is_pinned(card) {
+        p.pins = [c.clone() for c in p.pins if !c.same(card)]
+    } else {
+        p.pins.push(card.clone())
+        p.pins_open = true
+    }
+}
+
+pub fn Prefs.remember_search(mut p: Prefs, query: str) {
+    let text = query.trim()
+    if text.len() < 2 { return }
+    let want = std.text.lower(text)
+    // What was typed on the way to a longer search isn't one of its own.
+    let kept: Vec<str> = [q.clone() for q in p.searches if !want.starts_with(std.text.lower(q))]
+    let _ = kept.insert(0, text.clone()) ?? ()
+    kept.truncate(SEARCHES)
+    p.searches = move kept
+}
+
+pub fn Shelf.title(h: Shelf) -> str {
+    match h {
+        .Recent => "Recently Played", .New => "New Releases", .Repeat => "On Repeat", .Artists => "Your Favorite Artists"
+        .Playlists => "Your Playlists", .Albums => "Saved Albums", .Latest => "Latest Episodes"
+    }
+}
+
+pub fn Section.title(n: Section) -> str {
+    match n { .Pins => "Pins", .Playlists => "Playlists", .Liked => "Liked Songs", .Saves => "Saves", .Albums => "Albums", .Folders => "Folders", .Podcasts => "Podcasts", .Artists => "Artists" }
+}
+
+pub fn Group.title(g: Group) -> str {
+    match g { .All => "All", .Kinds => "Grouped", .Playlists => "Playlists", .Albums => "Albums", .Artists => "Artists", .Podcasts => "Podcasts", .Folders => "Folders" }
+}
+
+pub fn Sort.title(o: Sort) -> str { match o { .Recent => "Recent", .Name => "Name", .Count => "Most songs" } }

@@ -1,0 +1,326 @@
+/// The page of the song that is playing: its cover and facts over its lyrics, credits and songs
+/// like it. Scrolling down folds the top away.
+namespace timbre
+
+const RAIL: f32 = 156.0
+/// What is above the panes besides the cover: the top bar and the tabs with their line.
+const SONG_HEAD: f32 = 58.0 + 46.0
+
+fn song_page(s: State, mut v: ui.View<Msg>) {
+    let p = s.theme
+    let .Some(track) = s.now.track else {
+        empty(s, mut v, "Nothing is playing")
+        return
+    }
+    let art = clamp(s.inner() * 0.31, 236.0, 328.0)
+    let open = clamp(v.spring("hero", if s.docked { 0.0 } else { 1.0 }, ui.motion.SETTLE), 0.0, 1.0)
+    let top = (art + 48.0) * open
+    v.stack("song", ui.Box { h: .Fill }) { mut v =>
+        if top > 1.0 {
+            v.col("wash", ui.Box { h: .Fixed(420.0), style: v.style(ui.Style { opacity: open, gradient: .Some(ui.Gradient { from: p.wash, to: p.bg, vertical: true }) }) }) { mut v => v.space() }
+        }
+        v.col("col", ui.Box { h: .Fill, pad: ui.Insets { top: 58.0 } }) { mut v =>
+            if top > 1.0 {
+                v.stack("hero", ui.Box { h: .Fixed(top), style: v.style(ui.Style { clip_children: true, opacity: open }) }) { mut v => song_hero(s, track, art, mut v) }
+                v.on_input { move e => roll(e, 0.0) }
+            }
+            v.row("tabs", ui.Box { align: .Center, pad: ui.Insets.xy(INSET, 0.0) }) { mut v =>
+                let names: Vec<(str, u64)> = [("Lyrics", 0)]
+                if !track.is_episode() {
+                    names.push(("Credits", 1))
+                    names.push(("More like this", 2))
+                }
+                tab_bar(s, mut v, names.view_of(), 26.0) { n => .SongTab(n) }
+                icon_button(s, mut v, "Close", "close", .Secondary, 30.0, 14.0, .Back)
+            }
+            rule(s, mut v, "line")
+            let view = s.h - BAR - SONG_HEAD - top
+            match s.tab {
+                1 => credits(s, track, view, mut v)
+                2 => similar(s, view, mut v)
+                _ => lyrics(s, view, mut v)
+            }
+        }
+    }
+}
+
+fn song_hero(s: State, track: Track, art: f32, mut v: ui.View<Msg>) {
+    let p = s.theme
+    let width = s.inner() - art - 34.0
+    v.row("inner", ui.Box { h: .Fixed(art + 48.0), gap: 34.0, pad: ui.Insets { left: INSET, top: 20.0, right: INSET } }) { mut v =>
+        wide_picture(s, mut v, "art", track.cover, "note", art, art, 0.5, ui.Style { radius: s.theme.round, shadow_blur: 36.0, shadow_dy: 14.0, shadow_alpha: 0.4 })
+        v.col("text", ui.Box { w: .Fixed(width), gap: 12.0, pad: ui.Insets { top: 2.0 } }) { mut v =>
+            line(mut v, "title", track.title, s.strong(30.0))
+            v.row("about", ui.Box { h: .Fixed(20.0), gap: 7.0, align: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                icon(s, mut v, "artists", if track.is_episode() { "podcasts" } else { "artists" }, .Secondary, 15.0)
+                hugging_links(s, mut v, track)
+                if track.album.len() > 0 && !track.is_episode() {
+                    v.text("dot", "·", v.style(s.plain(13.5)))
+                    icon(s, mut v, "albums", "albums", .Secondary, 15.0)
+                    if track.album_card() is .Some(album) {
+                        link(s, mut v, "album", track.album, type(13.5, REGULAR, p.text), .Go(.Open(album.clone())))
+                    } else {
+                        v.text("album", track.album, v.style(type(13.5, REGULAR, p.text)))
+                    }
+                }
+                v.text("facts", if track.year.len() > 0 { "·  ${track.year}  ·  ${clock(track.ms)}" } else { "·  ${clock(track.ms)}" }, v.style(s.plain(13.5)))
+            }
+            v.row("actions", ui.Box { h: .Fixed(44.0), gap: 6.0, align: .Center }) { mut v =>
+                play_button(s, mut v, "play", 40.0, 16.0, s.now.playing, true, .TogglePlay)
+                heart(s, mut v, track, 34.0)
+                if !track.is_episode() { icon_opener(s, mut v, "Add to playlist", "playlist-add", .Secondary, 34.0, 18.0, .AddTo([track.clone()])) }
+                icon_button(s, mut v, "Add to queue", "queue-add", .Secondary, 34.0, 18.0, .Enqueue([track.clone()]))
+                icon_button(s, mut v, "Copy link", "copy", .Secondary, 34.0, 18.0, .CopyLink(track.clone()))
+                icon_opener(s, mut v, "More", "more", .Secondary, 34.0, 18.0, .SongMore)
+            }
+            if s.facts is .Some(facts) && facts.genres.len() > 0 {
+                v.col("genres", ui.Box { h: .Fixed(28.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                    pills(s, mut v, "pills", facts.genres.view_of(), width) { name => .Genre(name.clone()) }
+                }
+            }
+            if !track.is_episode() {
+                v.col("performers", ui.Box { gap: 6.0, pad: ui.Insets { top: 4.0 } }) { mut v =>
+                    // Two to a row, as many as fit beside the cover.
+                    for row in 0..(up_to(track.artists.len(), 4) + 1) / 2 {
+                        v.row_ix(row, ui.Box { gap: 14.0 }) { mut v =>
+                            for i in row * 2..up_to(up_to(track.artists.len(), 4), row * 2 + 2) {
+                                performer(s, mut v, i, track.artists[i], (width - 14.0) / 2.0)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The song's artists as links that take only the room they need.
+fn hugging_links(s: State, mut v: ui.View<Msg>, track: Track) {
+    let style = type(13.5, MEDIUM, s.theme.text)
+    if track.artists.len() == 0 {
+        if track.maker() is .Some(show) { link(s, mut v, "show", track.artist, style, .Go(.Open(show.clone()))) } else { v.text("who", track.artist, v.style(style)) }
+        return
+    }
+    v.row("who", ui.Box { w: .Hug }) { mut v =>
+        for i in 0..track.artists.len() {
+            let a = track.artists[i]
+            if i > 0 { v.text("comma${i}", ", ", v.style(style)) }
+            link(s, mut v, "a${i}", a.name, style, .Go(.Open(a.card())))
+        }
+    }
+}
+
+/// Artist `i` of the song, opening its page.
+fn performer(s: State, mut v: ui.View<Msg>, i: u64, a: Ref, width: f32) {
+    let p = s.theme
+    let photo = if s.people.lookup_str(a.id) is .Some(c) { c.cover.clone() } else { "" }
+    let style = v.style(ui.Style { radius: s.theme.round, bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover) })
+    v.row_ix(i, ui.Box { w: .Fixed(width), h: .Fixed(52.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style }) { mut v =>
+        v.on_click(.Go(.Open(a.card())))
+        avatar(s, mut v, "photo", a.name, photo, 40.0)
+        v.col("text", ui.Box { gap: 2.0 }) { mut v =>
+            line(mut v, "name", a.name, type(13.5, SEMIBOLD, p.text))
+            line(mut v, "role", if i == 0 { "Main artist" } else { "Featured artist" }, s.plain(12.0))
+        }
+    }
+}
+
+// Panes. Each scrolls itself, to know when it is at its top.
+
+/// `tall` is how high what `draw` draws is.
+fn pane(s: State, key: str, tall: f32, view: f32, mut v: ui.View<Msg>, draw: |mut ui.View<Msg>| -> ()) {
+    let most = std.num.max<f32>(tall - view, 0.0)
+    let offset = v.spring(key, clamp(s.pane, 0.0, most), ui.motion.SNAP)
+    v.list(key, ui.Box { h: .Fill, pad: ui.Insets.xy(INSET, 0.0) }, ui.ListAt { first: 0, end: 1, anchor: 0, top: 0.0 - offset, sticky: .None, count: 1 }) { mut v =>
+        v.col("all", ui.Box { h: .Fixed(tall) }) { mut v => draw(mut v) }
+    }
+    v.on_input { move e => roll(e, most) }
+}
+
+fn credits(s: State, track: Track, view: f32, mut v: ui.View<Msg>) {
+    let people: Vec<Credit> = if s.facts is .Some(facts) { facts.credits.clone() } else { [] }
+    let tall = 24.0 + 32.0 + (if people.len() > 0 { people.len().to_f32() * 46.0 } else { 40.0 }) + 28.0 + 32.0 + track.artists.len().to_f32() * 58.0 + 28.0 + 32.0 + 3.0 * 32.0 + 40.0
+    pane(s, "credits", tall, view, mut v) { mut v => credit_list(s, track, people, mut v) }
+}
+
+fn credit_list(s: State, track: Track, people: Vec<Credit>, mut v: ui.View<Msg>) {
+    let p = s.theme
+    v.col("inner", ui.Box { max_w: 760.0, pad: ui.Insets { top: 24.0 } }) { mut v =>
+        credit_title(s, mut v, "made", "Written & Produced by")
+        if people.len() == 0 {
+            v.row("none", ui.Box { h: .Fixed(40.0), align: .Center }) { mut v =>
+                line(
+                    mut v, "text",
+                    if s.facts is .None {
+                        "Loading credits…"
+                    } else {
+                        "No additional songwriting or production credits found for this recording."
+                    },
+                    s.plain(13.0)
+                )
+            }
+        }
+        for i in 0..people.len() {
+            v.row_ix(i, ui.Box { h: .Fixed(46.0), align: .Center }) { mut v =>
+                v.col("text", ui.Box { gap: 2.0 }) { mut v =>
+                    line(mut v, "name", people[i].name, type(13.5, SEMIBOLD, p.text))
+                    line(mut v, "roles", std.text.join(people[i].roles, ", "), s.plain(12.0))
+                }
+            }
+        }
+        v.spacer("gap", .Fill, .Fixed(28.0))
+        credit_title(s, mut v, "by", "Performed by")
+        v.col("artists", ui.Box { gap: 6.0 }) { mut v => for i in 0..track.artists.len() { performer(s, mut v, i, track.artists[i], std.num.min<f32>(s.inner(), 760.0)) } }
+        v.spacer("gap2", .Fill, .Fixed(28.0))
+        credit_title(s, mut v, "release", "Release")
+        for (name, value) in [("Album", track.album.clone()), ("Year", track.year.clone()), ("Duration", clock(track.ms))] {
+            if value.len() == 0 { continue }
+            v.row(name, ui.Box { h: .Fixed(32.0), align: .Center }) { mut v =>
+                v.text_box("name", name, .Fixed(120.0), .Hug, v.style(s.plain(13.0)))
+                line(mut v, "value", value, type(13.0, MEDIUM, p.text))
+            }
+        }
+    }
+}
+
+fn credit_title(s: State, mut v: ui.View<Msg>, key: str, text: str) {
+    v.row(key, ui.Box { h: .Fixed(32.0) }) { mut v => line(mut v, "text", text, s.strong(16.0)) }
+}
+
+fn similar(s: State, view: f32, mut v: ui.View<Msg>) {
+    let tracks: Vec<Track> = s.similar.clone() ?? []
+    if tracks.len() == 0 {
+        empty(s, mut v, if s.similar is .None { "Finding similar tracks…" } else { "No similar tracks to show yet" })
+        return
+    }
+    let tall = 16.0 + 33.0 + 7.0 + tracks.len().to_f32() * ROW + 40.0
+    let cols = Columns { number: 34.0, cover: 40.0, extra: 200.0, length: 62.0, turn: .Pane(std.num.max<f32>(tall - view, 0.0)) }
+    pane(s, "similar", tall, view, mut v) { mut v =>
+        v.spacer("above", .Fill, .Fixed(16.0))
+        column_names(s, mut v, 34.0, 200.0, 62.0, 80.0)
+        rule(s, mut v, "line")
+        v.spacer("below", .Fill, .Fixed(6.0))
+        for i in 0..tracks.len() { track_row(s, mut v, i, tracks[i], .Similar, cols) }
+    }
+}
+
+/// The names over a table of songs. Without `album` it has no such column.
+fn column_names(s: State, mut v: ui.View<Msg>, number: f32, album: f32, length: f32, actions: f32) {
+    let style = s.plain(12.0)
+    v.row("names", ui.Box { h: .Fixed(33.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        v.text_box("n", "#", .Fixed(number), .Hug, v.style(style))
+        line(mut v, "title", "Title", style)
+        if album > 0.0 { v.text_box("album", "Album", .Fixed(album), .Hug, v.style(style)) }
+        v.text_box("length", "Duration", .Fixed(length), .Hug, v.style(centered(style)))
+        if !s.guest() { v.spacer("actions", .Fixed(actions), .Fixed(1.0)) }
+    }
+}
+
+// Lyrics
+
+fn lyrics(s: State, view: f32, mut v: ui.View<Msg>) {
+    match s.lyrics {
+        .Synced(_) | .Plain(_) => v.row("lyrics", ui.Box { h: .Fill, gap: 20.0, pad: ui.Insets { left: INSET } }) { mut v =>
+            rail(s, mut v)
+            let width = std.num.min<f32>(s.inner() - RAIL - 20.0, 732.0)
+            if s.lyrics is .Synced(lines) { synced(s, lines, width, view, mut v) }
+            if s.lyrics is .Plain(lines) { plain_lyrics(s, lines, width, view, mut v) }
+        }
+        .Missing => no_lyrics(s, mut v, if s.now.track is .Some(t) && t.is_episode() { "No lyrics for a podcast episode" } else { "No lyrics available for this song" }, "")
+        .Unreachable => no_lyrics(s, mut v, "Couldn’t load lyrics right now", "")
+        .Instrumental => no_lyrics(s, mut v, "Instrumental", "Enjoy the music.")
+        .Loading => no_lyrics(s, mut v, "Loading lyrics…", "")
+    }
+}
+
+/// What shows where there are no lyrics. The wheel still brings the song's cover back.
+fn no_lyrics(s: State, mut v: ui.View<Msg>, text: str, about: str) {
+    v.col("missing", ui.Box { h: .Fill, gap: 12.0, align: .Center, justify: .Center }) { mut v =>
+        icon(s, mut v, "icon", "microphone", .Secondary, 36.0)
+        v.text("text", text, v.style(if about.len() > 0 { s.strong(17.0) } else { s.plain(15.0) }))
+        if about.len() > 0 { v.text("about", about, v.style(s.plain(13.5))) }
+    }
+    v.on_input { move e => roll(e, 0.0) }
+}
+
+/// The buttons beside the lyrics: whether they follow the song, and how large they are.
+fn rail(s: State, mut v: ui.View<Msg>) {
+    let on = !s.prefs.unsynced
+    v.col("rail", ui.Box { w: .Fixed(RAIL), h: .Fill, gap: 10.0, pad: ui.Insets { top: 28.0 } }) { mut v =>
+        if s.lyrics is .Synced(_) {
+            v.col("sync", ui.Box { w: .Fixed(34.0), align: .Center }) { mut v =>
+                icon_button(s, mut v, if on { "Stop following the song" } else { "Follow the song" }, "lyrics-sync", if on { .Accent } else { .Secondary }, 34.0, 20.0, .ToggleSync)
+                v.rect("dot", ui.Box { w: .Fixed(4.0), h: .Fixed(4.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(s.theme.accent), opacity: if on { 1.0 } else { 0.0 } }) })
+            }
+        }
+        v.row("size", ui.Box { h: .Fixed(34.0), gap: 10.0, align: .Center }) { mut v =>
+            icon_button(s, mut v, "Lyrics size", "font-size", if s.sizing { .Accent } else { .Secondary }, 34.0, 20.0, .ToggleSizing)
+            if s.sizing { slider(s, mut v, "slider", "Lyrics size", 86.0, (s.prefs.lyric_size - 16.0) / 18.0, false, true) { at, _done => .LyricSize(16.0 + at * 18.0) } }
+        }
+    }
+    v.on_input { move e => roll(e, 0.0) }
+}
+
+/// Lyrics with no times, which the user scrolls.
+fn plain_lyrics(s: State, lines: Vec<str>, width: f32, view: f32, mut v: ui.View<Msg>) {
+    let p = s.theme
+    let size = s.prefs.lyric_size
+    let (heights, tall) = line_heights(mut v, lines.view_of(), size, MEDIUM, 6.0, width)
+    let most = std.num.max<f32>(tall + 92.0 - view, 0.0)
+    let offset = v.spring("plain-at", clamp(s.pane, 0.0, most), ui.motion.SNAP)
+    v.list("plain", ui.Box { h: .Fill }, ui.ListAt { first: 0, end: lines.len() + 1, anchor: 0, top: 0.0 - offset, sticky: .None, count: lines.len() + 1 }) { mut v =>
+        v.row("title", ui.Box { h: .Fixed(52.0), pad: ui.Insets { top: 24.0 } }) { mut v => line(mut v, "text", "Unsynced lyrics", type(12.5, MEDIUM, p.muted)) }
+        for i in 0..lines.len() {
+            v.col_ix(i, ui.Box { h: .Fixed(heights[i]) }) { mut v => v.text_box("text", lines[i], .Fixed(width), .Fixed(heights[i]), v.style(type(size, MEDIUM, p.text.with_alpha(0.92)))) }
+        }
+    }
+    v.on_input { move e => roll(e, most) }
+}
+
+/// How tall each line is once it wraps in `width`, and all of them together.
+fn line_heights(mut v: ui.View<Msg>, lines: [str], size: f32, face: u8, gap: f32, width: f32) -> (Vec<f32>, f32) {
+    let font = ui.Font.sized(size, face)
+    let heights: Vec<f32> = []
+    let y: f32 = 0.0
+    for text in lines {
+        let rows = (v.measure_text(text, font) / width).to_u64() + 1
+        let height = rows.to_f32() * size * 1.38 + gap
+        heights.push(height)
+        y += height
+    }
+    (heights, y)
+}
+
+/// Lyrics that keep the current line in the middle once there is enough above it.
+fn synced(s: State, lines: Vec<LyricLine>, width: f32, view: f32, mut v: ui.View<Msg>) {
+    let p = s.theme
+    let size = s.prefs.lyric_size
+    let current = current_line(lines.view_of(), s.position())
+    let words: Vec<str> = [l.text.clone() for l in lines]
+    let (heights, tall) = line_heights(mut v, words.view_of(), size, BOLD, 16.0, width)
+    let (y, middle): (f32, f32) = (24.0, 0.0)
+    for i in 0..lines.len() {
+        if current is .Some(c) && c == i { middle = y + heights[i] / 2.0 }
+        y += heights[i]
+    }
+    let follow = if s.prefs.unsynced { 0.0 } else { std.num.max<f32>(middle - view / 2.0, 0.0) }
+    let most = std.num.max<f32>(24.0 + tall - view / 2.0, 0.0)
+    let offset = v.spring("offset", clamp(follow + s.nudged(), 0.0, most), ui.motion.GLIDE)
+    let at = ui.ListAt { first: 0, end: lines.len() + 1, anchor: 0, top: 0.0 - offset, sticky: .None, count: lines.len() + 1 }
+    v.list("lines", ui.Box { h: .Fill }, at) { mut v =>
+        v.spacer("above", .Fill, .Fixed(24.0))
+        for i in 0..lines.len() {
+            let sung = if current is .Some(c) { i <= c } else { false }
+            let on = v.spring("l${i}", if sung { 1.0 } else { 0.0 }, ui.motion.SETTLE)
+            let ink = ui.Color.mix_srgb(p.secondary.with_alpha(0.38), p.text, clamp(on, 0.0, 1.0))
+            let style = v.style(ui.Style { hover_color: .Some(p.text), pad: ui.Insets.zero(), ..type(size, BOLD, ink) })
+            v.col_ix(i, ui.Box { h: .Fixed(heights[i]), pad: ui.Insets { top: 5.0 } }) { mut v =>
+                if lines[i].text.len() > 0 {
+                    v.text_box("text", lines[i].text, .Fixed(width), .Fixed(heights[i] - 16.0), style)
+                    v.on_click(.SeekTo(lines[i].ms))
+                }
+            }
+        }
+    }
+    v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.ScrollLyrics { dy: dy * 1.6, follow, most }) } else { right_click(e, .Page) } }
+}

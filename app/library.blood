@@ -1,0 +1,140 @@
+/// The library, its pages for one kind of thing, and the user's folders of playlists.
+namespace timbre
+
+fn library_page(s: State, mut v: ui.View<Msg>) {
+    let cards = s.library()
+    v.col("shelf", ui.Box { h: .Fill, pad: ui.Insets { top: 58.0 } }) { mut v =>
+        v.row("tools", ui.Box { h: .Fixed(48.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(INSET, 0.0) }) { mut v =>
+            tool(s, mut v, "List", "view-list", "", s.prefs.list_view, .ListView(true))
+            tool(s, mut v, "Grid", "view-grid", "", !s.prefs.list_view, .ListView(false))
+            tool_opener(s, mut v, "Sort", "sort", s.prefs.sort.title(), .Sort)
+            tool_opener(s, mut v, "Group", "filter", if s.prefs.group is .All { "Group" } else { s.prefs.group.title() }, .Group)
+            v.space()
+            v.row("box", ui.Box { w: .Fixed(230.0) }) { mut v =>
+                search_box(
+                    s, mut v, "filter", "Search in library…", s.library_query, 32.0,
+                    if s.library_query.len() > 0 { .Some(.LibraryQuery("")) } else { .None }
+                ) { move text => .LibraryQuery(move text) }
+            }
+            tool_opener(s, mut v, "New playlist or folder", "plus", "", .New)
+        }
+        if cards.len() == 0 {
+            empty(s, mut v, if s.library_query.trim().len() > 0 { "No library items match “${s.library_query.trim()}”" } else { "Nothing in this view yet" })
+            return
+        }
+        v.scroll(s.page_key(), page_box(8.0, 18.0)) { mut v =>
+            if s.prefs.group is .Kinds {
+                for (kind, title) in [(Kind.Folder, "Folders"), (.Playlist, "Playlists"), (.Album, "Albums"), (.Artist, "Artists"), (.Show, "Podcasts")] {
+                    let some: Vec<Card> = [c.clone() for c in cards if c.kind == kind || (kind is .Playlist && c.kind is .Liked | .Repeat | .Episodes)]
+                    if some.len() == 0 { continue }
+                    v.col(title, ui.Box { gap: 14.0 }) { mut v =>
+                        titled(s, mut v, title, "${some.len()}")
+                        library_cards(s, mut v, some.view_of())
+                    }
+                }
+            } else { library_cards(s, mut v, cards.view_of()) }
+        }
+    }
+}
+
+fn library_cards(s: State, mut v: ui.View<Msg>, cards: [Card]) {
+    if s.prefs.list_view { card_rows(s, mut v, cards) } else { card_grid(s, mut v, "grid", cards, s.columns(), s.inner(), 16.0, 20.0, Tile { deck: true, badge: true }) }
+}
+
+fn card_rows(s: State, mut v: ui.View<Msg>, cards: [Card]) {
+    let p = s.theme
+    v.col("rows", ui.Box {}) { mut v =>
+        for i in 0..cards.len {
+            let c = cards[i]
+            v.row_ix(
+                i,
+                ui.Box {
+                    h: .Fixed(54.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0)
+                    style: v.style(ui.Style { radius: s.theme.round, bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover) })
+                }
+            ) { mut v =>
+                v.on_click(.Go(.Open(c.clone())))
+                card_cover(s, mut v, c, 38.0, 5.0, false)
+                v.col("text", ui.Box { gap: 2.0 }) { mut v =>
+                    line(mut v, "title", c.title, type(13.5, MEDIUM, if s.plays(c) { p.accent } else { p.text }))
+                    line(mut v, "sub", c.about(), type(12.0, REGULAR, p.muted))
+                }
+                if c.count > 0 && c.kind is .Playlist | .Album { v.text("count", songs(c.count), v.style(s.plain(12.0))) }
+                if s.prefs.is_pinned(c) { icon_button(s, mut v, "Unpin", "pin-tilt", .Accent, 28.0, 15.0, .TogglePin(c.clone())) }
+            }
+            v.on_input { move e => right_click(e, .Card(c.clone())) }
+        }
+    }
+}
+
+fn shelf_page(s: State, kind: Kind, mut v: ui.View<Msg>) {
+    let (title, cards, none): (str, Vec<Card>, str) = match kind {
+        .Album => ("Albums", s.albums.clone(), "No saved albums yet")
+        .Artist => ("Artists", s.artists.clone(), "No artists yet")
+        _ => ("Playlists", s.playlists.clone(), "No playlists yet")
+    }
+    v.scroll(s.page_key(), page_box(66.0, 18.0)) { mut v =>
+        heading(s, mut v, "title", title, 28.0)
+        if cards.len() == 0 { v.text("none", none, v.style(s.plain(14.0))) }
+        card_grid(s, mut v, "grid", cards.view_of(), s.columns(), s.inner(), 16.0, 20.0, Tile { deck: kind is .Playlist, badge: true })
+    }
+}
+
+// Folders
+
+fn folders_page(s: State, mut v: ui.View<Msg>) {
+    let cards: Vec<Card> = [s.folder_card(f) for f in s.prefs.folders]
+    v.scroll(s.page_key(), page_box(66.0, 18.0)) { mut v =>
+        v.row("head", ui.Box { align: .Center }) { mut v =>
+            heading(s, mut v, "title", "Folders", 28.0)
+            naming_button(s, mut v, "New folder", .Name(.Folder(.None)))
+        }
+        if cards.len() == 0 {
+            v.col("none", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets { top: 90.0 } }) { mut v =>
+                icon(s, mut v, "icon", "folder", .Secondary, 40.0)
+                v.text("title", "No folders yet", v.style(s.strong(17.0)))
+                v.text("about", "Group your playlists into folders. They stay on this computer.", v.style(s.plain(13.5)))
+            }
+        }
+        card_grid(s, mut v, "grid", cards.view_of(), s.columns(), s.inner(), 16.0, 20.0, Tile { deck: true, badge: true })
+    }
+}
+
+/// An outlined button that opens a popup.
+fn naming_button(s: State, mut v: ui.View<Msg>, label: str, of: Popup) {
+    let p = s.theme
+    v.row(
+        label,
+        ui.Box {
+            w: .Hug, h: .Fixed(32.0), align: .Center, pad: ui.Insets.xy(14.0, 0.0)
+            style: v.style(ui.Style {
+                radius: s.theme.round, border_w: 1.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover), border: .Some(p.track)
+            })
+        }
+    ) { mut v =>
+        v.describe(0, label)
+        v.text("label", label, v.style(type(13.0, MEDIUM, p.text)))
+    }
+    v.on_input { move e => opened(e, of) }
+}
+
+fn folder_page(s: State, card: Card, mut v: ui.View<Msg>) {
+    let lists = s.in_folder(card.id)
+    v.scroll(s.page_key(), page_box(62.0, 20.0)) { mut v =>
+        link(s, mut v, "up", "Folders", s.plain(13.0), .Go(.Shelf(.Folder)))
+        v.row("head", ui.Box { gap: 18.0, align: .Center }) { mut v =>
+            v.row("mark", icon_box(64.0, v.style(ui.Style { radius: s.theme.round, bg: .Some(s.theme.hover) }))) { mut v => icon(s, mut v, "icon", "folder", .Accent, 30.0) }
+            v.col("text", ui.Box { gap: 4.0 }) { mut v =>
+                line(mut v, "title", card.title, s.strong(28.0))
+                line(mut v, "count", counted(lists.len(), "playlist", "playlists"), s.plain(13.0))
+            }
+            naming_button(s, mut v, "Playlists", .Pick(.Some(card.id.clone())))
+            icon_opener(s, mut v, "Rename folder", "edit", .Secondary, 34.0, 17.0, .Name(.Rename(card.id.clone())))
+            let pinned = s.prefs.is_pinned(card)
+            icon_button(s, mut v, if pinned { "Unpin" } else { "Pin" }, "pin-tilt", if pinned { .Accent } else { .Secondary }, 34.0, 17.0, .TogglePin(card.clone()))
+            icon_button(s, mut v, "Delete folder", "trash", .Secondary, 34.0, 17.0, .DeleteFolder(card.id.clone()))
+        }
+        if lists.len() == 0 { v.row("none", ui.Box { pad: ui.Insets { top: 40.0 }, justify: .Center }) { mut v => v.text("text", "No playlists in this folder yet", v.style(s.plain(14.0))) } }
+        library_cards(s, mut v, lists.view_of())
+    }
+}
