@@ -3,8 +3,8 @@
 namespace timbre
 
 const RAIL: f32 = 156.0
-/// What is above the panes besides the cover: the top bar and the tabs with their line.
-const SONG_HEAD: f32 = 58.0 + 46.0
+/// What is above the panes besides the cover: the tabs with their line.
+const SONG_HEAD: f32 = 46.0
 
 fn song_page(s: State, mut v: ui.View<Msg>) {
     let p = s.theme
@@ -19,7 +19,7 @@ fn song_page(s: State, mut v: ui.View<Msg>) {
         if top > 1.0 {
             v.col("wash", ui.Box { h: .Fixed(420.0), style: v.style(ui.Style { opacity: open, gradient: .Some(ui.Gradient { from: p.wash, to: p.bg, vertical: true }) }) }) { mut v => v.space() }
         }
-        v.col("col", ui.Box { h: .Fill, pad: ui.Insets { top: 58.0 } }) { mut v =>
+        v.col("col", ui.Box { h: .Fill }) { mut v =>
             if top > 1.0 {
                 v.stack("hero", ui.Box { h: .Fixed(top), style: v.style(ui.Style { clip_children: true, opacity: open }) }) { mut v => song_hero(s, track, art, mut v) }
                 v.on_input { move e => roll(e, 0.0) }
@@ -34,7 +34,7 @@ fn song_page(s: State, mut v: ui.View<Msg>) {
                 icon_button(s, mut v, "Close", "close", .Secondary, 30.0, 14.0, .Back)
             }
             rule(s, mut v, "line")
-            let view = s.h - BAR - SONG_HEAD - top
+            let view = s.h - BAR - TOP - SONG_HEAD - top
             match s.tab {
                 1 => credits(s, track, view, mut v)
                 2 => similar(s, view, mut v)

@@ -8,7 +8,7 @@ pub fn State.expiring(s: State) -> bool { s.build.version.len() > 0 && s.build.d
 
 fn settings_page(s: State, mut v: ui.View<Msg>) {
     let width = std.num.min<f32>(s.inner(), 720.0)
-    v.scroll(s.page_key(), ui.Box { h: .Fill, pad: ui.Insets { left: INSET + (s.inner() - width) / 2.0, top: 72.0, bottom: 48.0 } }) { mut v =>
+    v.scroll(s.page_key(), ui.Box { h: .Fill, pad: ui.Insets { left: INSET + (s.inner() - width) / 2.0, top: 28.0, bottom: 48.0 } }) { mut v =>
         v.col("inner", ui.Box { w: .Fixed(width), gap: 36.0 }) { mut v =>
             v.row("head", ui.Box { align: .Center }) { mut v =>
                 heading(s, mut v, "title", "Settings", 32.0)

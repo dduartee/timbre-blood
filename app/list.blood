@@ -19,7 +19,7 @@ fn list_page(s: State, card: Card, mut v: ui.View<Msg>) {
         }
         if s.has_side() { list_side(s, card, mut v) }
     }
-    scrollbar(s, offset, 56.0, mut v)
+    scrollbar(s, offset, 0.0, mut v)
 }
 
 /// Says why the open list shows nothing.
@@ -47,7 +47,7 @@ fn list_empty(s: State, mut v: ui.View<Msg>) {
 fn list_head(s: State, card: Card, mut v: ui.View<Msg>) {
     let p = s.theme
     let album = card.kind is .Album
-    v.col("head", ui.Box { h: .Fixed(HEAD), pad: ui.Insets { top: 62.0 } }) { mut v =>
+    v.col("head", ui.Box { h: .Fixed(HEAD), pad: ui.Insets { top: 24.0 } }) { mut v =>
         line(mut v, "title", card.title, s.strong(30.0))
         v.spacer("gap", .Fill, .Fixed(8.0))
         v.row("about", ui.Box { h: .Fixed(18.0), gap: 5.0, align: .Center }) { mut v =>
@@ -132,7 +132,7 @@ fn State.list_cover(s: State, card: Card) -> str {
 fn list_side(s: State, card: Card, mut v: ui.View<Msg>) {
     let p = s.theme
     let width = s.side_width()
-    v.scroll("side", ui.Box { w: .Fixed(width), h: .Fill, gap: 20.0, pad: ui.Insets { top: 64.0, bottom: 32.0 } }) { mut v =>
+    v.scroll("side", ui.Box { w: .Fixed(width), h: .Fill, gap: 20.0, pad: ui.Insets { top: 24.0, bottom: 32.0 } }) { mut v =>
         if card.kind is .Liked { liked_art(s, width, mut v) } else {
             wide_picture(s, mut v, "art", s.list_cover(card), card.kind.glyph(), width, width, 0.5, ui.Style { radius: s.theme.round, shadow_blur: 32.0, shadow_dy: 12.0, shadow_alpha: 0.4 })
         }

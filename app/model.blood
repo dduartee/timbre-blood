@@ -18,8 +18,10 @@ const LYRICS: u64 = 64
 pub const ROW: f32 = 56.0
 pub const EPISODE: f32 = 116.0
 pub const BAR: f32 = 78.0
+/// The bar over the window.
+pub const TOP: f32 = 54.0
 /// What is above the first row of an open list.
-pub const HEAD: f32 = 240.0
+pub const HEAD: f32 = 202.0
 /// What is above the first row of the artist's songs, and above that list.
 pub const SONGS_HEAD: f32 = 82.0
 pub const BANNER: f32 = 250.0
@@ -103,7 +105,7 @@ pub fn State.row_height(s: State) -> f32 { if s.lists_episodes() { EPISODE } els
 
 /// The height of the scrolling track list, and what is above its first row.
 pub fn State.list_view(s: State) -> (f32, f32) {
-    if s.artist() is .Some(_) { (s.h - BAR - BANNER, SONGS_HEAD) } else { (s.h - BAR, HEAD) }
+    if s.artist() is .Some(_) { (s.h - BAR - TOP - BANNER, SONGS_HEAD) } else { (s.h - BAR - TOP, HEAD) }
 }
 
 /// How far the track list can scroll.

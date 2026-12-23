@@ -5,7 +5,7 @@ const TOPICS: [str; 8] = ["Technology", "Comedy", "History", "Science", "Busines
 
 fn podcasts_page(s: State, mut v: ui.View<Msg>) {
     let query = s.podcast_query.trim()
-    v.col("shelf", ui.Box { h: .Fill, pad: ui.Insets { top: 60.0 } }) { mut v =>
+    v.col("shelf", ui.Box { h: .Fill, pad: ui.Insets { top: 14.0 } }) { mut v =>
         v.row("tools", ui.Box { h: .Fixed(52.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(INSET, 0.0) }) { mut v =>
             line(mut v, "title", "Podcasts", s.strong(28.0))
             v.row("box", ui.Box { w: .Fixed(290.0) }) { mut v =>
@@ -102,7 +102,7 @@ fn episodes_page(s: State, card: Card, mut v: ui.View<Msg>) {
         }
         if show && s.has_side() {
             let width = s.side_width()
-            v.scroll("side", ui.Box { w: .Fixed(width), h: .Fill, gap: 20.0, pad: ui.Insets { top: 64.0, bottom: 32.0 } }) { mut v =>
+            v.scroll("side", ui.Box { w: .Fixed(width), h: .Fill, gap: 20.0, pad: ui.Insets { top: 24.0, bottom: 32.0 } }) { mut v =>
                 wide_picture(s, mut v, "art", card.cover, "podcasts", width, width, 0.5, ui.Style { radius: s.theme.round, shadow_blur: 32.0, shadow_dy: 12.0, shadow_alpha: 0.4 })
                 if card.about.len() > 0 {
                     heading(s, mut v, "title", "About", 16.0)
@@ -111,12 +111,12 @@ fn episodes_page(s: State, card: Card, mut v: ui.View<Msg>) {
             }
         }
     }
-    scrollbar(s, offset, 56.0, mut v)
+    scrollbar(s, offset, 0.0, mut v)
 }
 
 fn episodes_head(s: State, card: Card, mut v: ui.View<Msg>) {
     let show = card.kind is .Show
-    v.col("head", ui.Box { h: .Fixed(HEAD), pad: ui.Insets { top: 62.0 } }) { mut v =>
+    v.col("head", ui.Box { h: .Fixed(HEAD), pad: ui.Insets { top: 24.0 } }) { mut v =>
         line(mut v, "title", card.title, s.strong(30.0))
         v.spacer("gap", .Fill, .Fixed(8.0))
         let count = if s.tracks.len() > 0 { counted(s.tracks.len(), "episode", "episodes") } else { "" }
@@ -143,7 +143,7 @@ fn episodes_head(s: State, card: Card, mut v: ui.View<Msg>) {
 fn episode_page(s: State, t: Track, mut v: ui.View<Msg>) {
     let p = s.theme
     let current = s.is_current(t)
-    v.scroll(s.page_key(), page_box(66.0, 0.0)) { mut v =>
+    v.scroll(s.page_key(), page_box(24.0, 0.0)) { mut v =>
         v.row("cols", ui.Box { gap: 36.0 }) { mut v =>
             v.col("text", ui.Box { gap: 14.0 }) { mut v =>
                 v.text_box("title", t.title, .Fill, .Hug, v.style(s.strong(28.0)))

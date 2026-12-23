@@ -8,7 +8,7 @@ fn search_page(s: State, mut v: ui.View<Msg>) {
         return
     }
     let f = s.found
-    v.col("search", ui.Box { h: .Fill, pad: ui.Insets { top: 60.0 } }) { mut v =>
+    v.col("search", ui.Box { h: .Fill, pad: ui.Insets { top: 22.0 } }) { mut v =>
         v.col("head", ui.Box { gap: 6.0, pad: ui.Insets.xy(INSET, 0.0) }) { mut v =>
             line(mut v, "title", "Results for “${query}”", s.strong(22.0))
             v.col("tabs", ui.Box {}) { mut v =>
@@ -158,7 +158,7 @@ fn top_result(s: State, f: Found, mut v: ui.View<Msg>) {
 // Before anything is typed
 
 fn search_landing(s: State, mut v: ui.View<Msg>) {
-    v.scroll(s.page_key(), page_box(68.0, 22.0)) { mut v =>
+    v.scroll(s.page_key(), page_box(22.0, 22.0)) { mut v =>
         if s.prefs.searches.len() > 0 {
             v.col("recent", ui.Box { gap: 12.0 }) { mut v =>
                 heading_more(s, mut v, "title", "Recent searches", 18.0, "Clear", .ForgetSearches)
@@ -256,7 +256,7 @@ fn browse_page(s: State, at: u64, mut v: ui.View<Msg>) {
                 })
             }
         ) { mut v => v.space() }
-        v.col("inner", ui.Box { h: .Fill, pad: ui.Insets { top: 62.0 } }) { mut v =>
+        v.col("inner", ui.Box { h: .Fill, pad: ui.Insets { top: 22.0 } }) { mut v =>
             v.col("head", ui.Box { gap: 6.0, pad: ui.Insets.xy(INSET, 0.0) }) { mut v =>
                 link(s, mut v, "up", "Browse all", type(12.5, MEDIUM, p.text.with_alpha(0.8)), .Go(.Search))
                 line(mut v, "title", c.title, s.strong(34.0))

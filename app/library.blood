@@ -3,7 +3,7 @@ namespace timbre
 
 fn library_page(s: State, mut v: ui.View<Msg>) {
     let cards = s.library()
-    v.col("shelf", ui.Box { h: .Fill, pad: ui.Insets { top: 58.0 } }) { mut v =>
+    v.col("shelf", ui.Box { h: .Fill, pad: ui.Insets { top: 14.0 } }) { mut v =>
         v.row("tools", ui.Box { h: .Fixed(48.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(INSET, 0.0) }) { mut v =>
             tool(s, mut v, "List", "view-list", "", s.prefs.list_view, .ListView(true))
             tool(s, mut v, "Grid", "view-grid", "", !s.prefs.list_view, .ListView(false))
@@ -73,7 +73,7 @@ fn shelf_page(s: State, kind: Kind, mut v: ui.View<Msg>) {
         .Artist => ("Artists", s.artists.clone(), "No artists yet")
         _ => ("Playlists", s.playlists.clone(), "No playlists yet")
     }
-    v.scroll(s.page_key(), page_box(66.0, 18.0)) { mut v =>
+    v.scroll(s.page_key(), page_box(22.0, 18.0)) { mut v =>
         heading(s, mut v, "title", title, 28.0)
         if cards.len() == 0 { v.text("none", none, v.style(s.plain(14.0))) }
         card_grid(s, mut v, "grid", cards.view_of(), s.columns(), s.inner(), 16.0, 20.0, Tile { deck: kind is .Playlist, badge: true })
@@ -84,7 +84,7 @@ fn shelf_page(s: State, kind: Kind, mut v: ui.View<Msg>) {
 
 fn folders_page(s: State, mut v: ui.View<Msg>) {
     let cards: Vec<Card> = [s.folder_card(f) for f in s.prefs.folders]
-    v.scroll(s.page_key(), page_box(66.0, 18.0)) { mut v =>
+    v.scroll(s.page_key(), page_box(22.0, 18.0)) { mut v =>
         v.row("head", ui.Box { align: .Center }) { mut v =>
             heading(s, mut v, "title", "Folders", 28.0)
             naming_button(s, mut v, "New folder", .Name(.Folder(.None)))
@@ -120,7 +120,7 @@ fn naming_button(s: State, mut v: ui.View<Msg>, label: str, of: Popup) {
 
 fn folder_page(s: State, card: Card, mut v: ui.View<Msg>) {
     let lists = s.in_folder(card.id)
-    v.scroll(s.page_key(), page_box(62.0, 20.0)) { mut v =>
+    v.scroll(s.page_key(), page_box(22.0, 20.0)) { mut v =>
         link(s, mut v, "up", "Folders", s.plain(13.0), .Go(.Shelf(.Folder)))
         v.row("head", ui.Box { gap: 18.0, align: .Center }) { mut v =>
             v.row("mark", icon_box(64.0, v.style(ui.Style { radius: s.theme.round, bg: .Some(s.theme.hover) }))) { mut v => icon(s, mut v, "icon", "folder", .Accent, 30.0) }

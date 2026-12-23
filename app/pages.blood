@@ -24,7 +24,7 @@ fn page(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-/// A page that scrolls from under the top bar.
+/// A page starts at its top each time it is opened.
 fn State.page_key(s: State) -> str { "page${s.visit}" }
 
 /// A page of track rows, whose own padding brings their text in line with the page's margins.
@@ -99,7 +99,7 @@ fn guest_home(s: State, mut v: ui.View<Msg>) {
         connect_page(s, "play your music", mut v)
         return
     }
-    v.scroll(s.page_key(), page_box(68.0, 28.0)) { mut v =>
+    v.scroll(s.page_key(), page_box(22.0, 28.0)) { mut v =>
         let style = v.style(ui.Style { radius: s.theme.round, bg: .Some(p.surface), border_w: 1.0, border: .Some(p.line) })
         v.row("invite", ui.Box { h: .Fixed(84.0), gap: 16.0, align: .Center, pad: ui.Insets.xy(22.0, 0.0), style }) { mut v =>
             icon(s, mut v, "logo", "spotify", .Accent, 36.0)
@@ -223,7 +223,7 @@ fn list_rows(s: State, offset: f32, mut v: ui.View<Msg>, row: |mut ui.View<Msg>,
     for i in first..end { row(mut v, i, s.tracks[s.listed[i]]) }
 }
 
-/// `top` is how much of the list the top bar covers.
+/// `top` is how much of the list something covers.
 fn scrollbar(s: State, offset: f32, top: f32, mut v: ui.View<Msg>) {
     let most = s.scroll_max()
     if most <= 0.0 { return }
