@@ -1,20 +1,86 @@
 # Timbre Blood
 
-[Timbre](../../webville/timbre)'s Spotify player rewritten in [Blood](https://github.com/anomalyco/blood) 0.0.19, to see what the language and its UI framework can do. The Go app is the one to use every day.
+A Spotify player for Linux with its own GPU-drawn interface, written in [Blood](https://github.com/anomalyco/blood). It is Timbre, a player written in Go, made again to see what the language and its UI framework can do.
+
+![The library in the Spotify Dark theme](docs/spotify-dark.webp)
+
+| | |
+|---|---|
+| ![Home, with recently played music and new releases](docs/home.webp) | ![Lyrics that follow the song](docs/lyrics.webp) |
+
+## What it does
+
+- Plays on this computer through Soloist, Spotify's own player program, or controls your other Spotify devices.
+- Shows your home page, playlists, albums, artists, podcasts and liked songs, and searches all of Spotify.
+- Shows lyrics that follow the song, its credits and similar songs.
+- Has a queue you can reorder by dragging.
+- Follows your Omarchy theme, takes its colors from the album art, or uses Spotify Dark, Midnight or Daylight. The panels can be docked or floating.
+- Keeps playing from the tray, and answers to media keys and shortcuts. They are listed in Settings.
+- Lets you look through Deezer's public catalog before you connect an account.
+
+## Themes
+
+The picture at the top is Spotify Dark. The others are:
+
+| Omarchy, here with Event Horizon | Album Art |
+|---|---|
+| ![The library in the Omarchy theme](docs/omarchy.webp) | ![The library in the Album Art theme](docs/album-art.webp) |
+| **Midnight** | **Daylight** |
+| ![The library in the Midnight theme](docs/midnight.webp) | ![Settings in the Daylight theme](docs/daylight.webp) |
+
+## What you need
+
+- Linux on x86-64 with Wayland or X11, and a graphics driver with Vulkan.
+- Spotify Premium to play music.
+- `git`, `curl`, `unzip`, `clang` and `xdg-utils`, and the libraries below.
+
+On Arch:
 
 ```sh
-scripts/setup      # fetches the compiler, its source and wgpu
-scripts/install    # builds, then installs "Timbre Blood" in ~/.local
-scripts/blood test app
+sudo pacman -S --needed git curl unzip clang xdg-utils wayland libxkbcommon libxcb harfbuzz fontconfig freetype2 vulkan-icd-loader
 ```
 
-Closing the window leaves it in the tray, still playing. Quit from the tray's menu or with Ctrl+Q.
+Other distributions have the same packages under similar names, some with `-dev` or `-devel` at the end. Only Arch has been tried.
 
-Before you connect Spotify, the home page, search, artists, albums and playlists come from Deezer's public catalog, which can be looked through but not played. Everything of yours says to connect. Once connected it plays on this computer or controls another device, which takes Premium. The sign-in is kept in `~/.config/timbre-blood/tokens.json`, apart from the Go app's.
+## Install
 
-To play on this computer, open Settings and enter a Soloist API key. Timbre Blood downloads its own copy of Soloist, Spotify's player program, to `~/.local/share/timbre-blood/soloist` and renews it before its 90 days run out. Then choose "Timbre Blood" once in a Spotify app's device list. If it doesn't start, look in `soloist.log` in that folder.
+In a copy of this repository:
 
-## Looking at screens without a window
+```sh
+scripts/setup      # fetches Blood 0.0.19, its source and wgpu, about 300 MB
+scripts/install    # builds the app and adds "Timbre Blood" to your launcher
+```
+
+The app goes into `~/.local/share/timbre-blood`, its settings into `~/.config/timbre-blood` and the compiler into `~/.blood`. Closing the window leaves the app in the tray. Quit from the tray's menu or with Ctrl+Q.
+
+To remove it:
+
+```sh
+rm -r ~/.local/share/timbre-blood ~/.config/timbre-blood
+rm ~/.local/bin/timbre-blood ~/.local/share/applications/timbre-blood.desktop ~/.local/share/icons/hicolor/scalable/apps/timbre-blood.svg
+```
+
+## Connect Spotify
+
+1. Choose **Connect Spotify** and sign in in your browser. The sign-in is kept in `~/.config/timbre-blood/tokens.json`, which only you can read.
+2. To play on this computer, open Settings, choose **Spotify Dashboard** to get a Soloist API key, enter it and choose **Set Up**.
+3. Play something in a Spotify app on the same network, open its list of devices and choose "Timbre Blood". You only do this once.
+
+If Spotify doesn't let your account in, register an app of your own on the [Spotify dashboard](https://developer.spotify.com/dashboard) with the redirect URI `http://127.0.0.1:8888/callback`. Put its client ID in `CLIENT_ID` in `app/spotify.blood` and install again.
+
+Soloist is downloaded to `~/.local/share/timbre-blood/soloist` and renewed before its 90 days run out. If it doesn't start, look in `soloist.log` in that folder.
+
+## Work on it
+
+```sh
+scripts/blood check app shots --all-errors
+scripts/blood test app
+scripts/blood build --dev timbre.main -o bin/timbre-blood && bin/timbre-blood
+```
+
+`app` is the app, `shots` draws its screens without a window, and `patches` are the fixes `scripts/setup` makes to Blood.
+
+To save pictures of the screens, filled with sample music:
 
 ```sh
 scripts/blood build --dev timbre.shots.main -o bin/shots
