@@ -452,6 +452,7 @@ fn card(s: State, mut v: ui.View<Msg>, i: u64, c: Card, side: f32, look: Tile) {
     let style = v.style(ui.Style { radius: s.theme.round, bg: .Some(ui.Color.clear()), hover_bg: .Some(if look.padded { p.hover } else { ui.Color.clear() }) })
     v.col_ix(i, ui.Box { w: .Fixed(side), gap: 2.0, align: if round { .Center } else { .Start }, pad: ui.Insets.all(if look.padded { 10.0 } else { 0.0 }), style }) { mut v =>
         v.on_click(.Go(.Open(c.clone())))
+        let hot = v.hover_within(v.scope_id())
         if look.deck { deck(s, mut v, art, c.kind is .Playlist) }
         v.stack("art", ui.Box { w: .Fixed(art), h: .Fixed(art) }) { mut v =>
             card_cover(s, mut v, c, art, 6.0, true)
@@ -464,7 +465,7 @@ fn card(s: State, mut v: ui.View<Msg>, i: u64, c: Card, side: f32, look: Tile) {
                     }
                 }
             }
-            if s.can_play(c) { cover_play(s, mut v, s.plays(c), .PlayCard(c.clone())) }
+            if s.can_play(c) { cover_play(s, mut v, hot, s.plays(c), .PlayCard(c.clone())) }
         }
         v.spacer("gap", .Fill, .Fixed(4.0))
         let (title, sub) = (type(13.5, SEMIBOLD, p.text), type(12.0, REGULAR, p.muted))
@@ -489,18 +490,19 @@ fn deck(s: State, mut v: ui.View<Msg>, side: f32, on: bool) {
     }
 }
 
-/// The play button in a cover's corner, seen while the card is hovered or playing.
-fn cover_play(s: State, mut v: ui.View<Msg>, playing: bool, move msg: Msg) {
+/// The play button in a cover's corner. It rises into place while the card is hovered, which is
+/// `hot`, and stays while it plays.
+fn cover_play(s: State, mut v: ui.View<Msg>, hot: bool, playing: bool, move msg: Msg) {
     let p = s.theme
-    v.col("corner", ui.Box { h: .Fill, justify: .End, align: .End, pad: ui.Insets.all(8.0) }) { mut v =>
+    let up = clamp(v.spring("up", if hot || playing { 1.0 } else { 0.0 }, ui.motion.SNAP), 0.0, 1.0)
+    v.col("corner", ui.Box { h: .Fill, justify: .End, align: .End, pad: ui.Insets { right: 8.0, bottom: 8.0 * up } }) { mut v =>
         let style = v.style(ui.Style {
-            corners: .Circle, bg: .Some(p.accent), hover_bg: .Some(p.accent_hover), opacity: if playing { 1.0 } else { 0.0 }, hover_opacity: .Some(1.0), inherit_hover: true
-            shadow_blur: 16.0, shadow_dy: 6.0, shadow_alpha: 0.4
+            corners: .Circle, bg: .Some(p.accent), hover_bg: .Some(p.accent_hover), opacity: up, shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.4
         })
-        v.row("play", icon_box(36.0, style)) { mut v =>
+        v.row("play", icon_box(38.0, style)) { mut v =>
             v.on_click(move msg)
             v.describe(0, if playing { "Pause" } else { "Play" })
-            icon(s, mut v, "icon", if playing { "pause" } else { "play" }, .OnAccent, 14.0)
+            icon(s, mut v, "icon", if playing { "pause" } else { "play" }, .OnAccent, 15.0)
         }
     }
 }
@@ -511,9 +513,10 @@ fn track_card(s: State, mut v: ui.View<Msg>, i: u64, t: Track, of: Rows, side: f
     let playing = s.is_current(t) && s.now.playing
     v.col_ix(i, ui.Box { w: .Fixed(side), gap: 2.0, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) }) { mut v =>
         v.on_click(if t.is_episode() { .Go(.Episode(t.clone())) } else { .PlayRow { of, at: i } })
+        let hot = v.hover_within(v.scope_id())
         v.stack("art", ui.Box { w: .Fixed(side), h: .Fixed(side) }) { mut v =>
             picture(s, mut v, "cover", t.cover, "note", side, side, 0.5, ui.Style { radius: 6.0, shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.4 })
-            cover_play(s, mut v, playing, .PlayRow { of, at: i })
+            cover_play(s, mut v, hot, playing, .PlayRow { of, at: i })
         }
         v.spacer("gap", .Fill, .Fixed(4.0))
         line(mut v, "title", t.title, type(13.5, SEMIBOLD, p.text))
@@ -550,7 +553,7 @@ fn Track.facts(t: Track, with_show: bool) -> str {
 }
 
 /// Whether the card has something Spotify can play from its cover.
-fn State.can_play(s: State, c: Card) -> bool { match c.kind { .Playlist | .Album | .Repeat | .Liked => true, _ => false } }
+fn State.can_play(s: State, c: Card) -> bool { !(c.kind is .Folder | .Episodes) }
 
 /// Whether the song now playing plays from `card`.
 fn State.plays(s: State, card: Card) -> bool {

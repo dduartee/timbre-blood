@@ -135,6 +135,7 @@ fn top_result(s: State, f: Found, mut v: ui.View<Msg>) {
     v.col("top", ui.Box { w: .Fixed(330.0), gap: 12.0 }) { mut v =>
         heading(s, mut v, "title", "Top result", 17.0)
         v.stack("card", ui.Box { style: v.style(ui.Style { radius: s.theme.round, bg: .Some(p.surface), hover_bg: .Some(p.hover) }) }) { mut v =>
+            let hot = v.hover_within(v.scope_id())
             v.on_click(if song is .Some(i) { .PlayRow { of: .Found, at: i } } else { .Go(.Open(c.clone())) })
             v.col("inner", ui.Box { gap: 14.0, pad: ui.Insets.all(18.0) }) { mut v =>
                 card_cover(s, mut v, c, 84.0, 6.0, true)
@@ -149,7 +150,7 @@ fn top_result(s: State, f: Found, mut v: ui.View<Msg>) {
                 }
             }
             let playing = if song is .Some(i) { s.is_current(f.tracks[i]) && s.now.playing } else { s.plays(c) }
-            if song is .Some(i) { cover_play(s, mut v, playing, .PlayRow { of: .Found, at: i }) } else if s.can_play(c) { cover_play(s, mut v, playing, .PlayCard(c.clone())) }
+            if song is .Some(i) { cover_play(s, mut v, hot, playing, .PlayRow { of: .Found, at: i }) } else if s.can_play(c) { cover_play(s, mut v, hot, playing, .PlayCard(c.clone())) }
         }
         v.on_input { move e => if song is .Some(i) { track_input(e, f.tracks[i], .Some((.Found, i)), .None) } else { right_click(e, .Card(c.clone())) } }
     }
