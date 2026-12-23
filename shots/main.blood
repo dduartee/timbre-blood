@@ -226,7 +226,7 @@ fn speaker_steps() -> Vec<Step> {
 
 fn play(out: str, connected: bool, w: f32, h: f32, steps: Vec<Step>) needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process } {
     let assets = timbre.assets_dir()
-    let s = timbre.State { w, h, theme: timbre.Palette.parse(timbre.theme_source()), desktop: timbre.Palette.parse(timbre.theme_source()), prefs: timbre.Prefs.read("") }
+    let s = timbre.State { w, h, theme: timbre.Palette { corner: .Some(10.0), ..timbre.Palette.parse(timbre.theme_source()) }, desktop: timbre.Palette.parse(timbre.theme_source()), prefs: timbre.Prefs.read("") }
     if connected {
         s.prefs.folders.push(timbre.Folder { id: "f", name: "Evenings", lists: ["Trending", "Top Hit 2024"] })
         s.prefs.searches = ["counting stars", "rainy day jazz", "harbour radio"]

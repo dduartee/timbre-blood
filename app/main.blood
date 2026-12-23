@@ -140,7 +140,11 @@ fn open_window(
         if changed {
             worn = outfit
             let p = worn.palette(source)
-            if worn.look is .Omarchy { p.round = desktop_round() }
+            if worn.look is .Omarchy {
+                let corner = desktop_round()
+                p.round = std.num.min<f32>(corner, ROUND)
+                p.corner = .Some(corner)
+            }
             if ready { s.wear(p, now) } else { s.theme = p }
             s.desktop = Palette.of(.Omarchy, source)
             s.desktop_name = theme_name()
@@ -307,7 +311,7 @@ fn desktop_round() -> f32 needs { std.sys.Process } {
     ask.timeout_ns = SECOND
     let said = try { std.sys.Process.run(ask)? } catch { _ => return ROUND }
     for line in std.text.split(said.stdout, "\n") {
-        if line.starts_with("int: ") && number(line[5..line.len()].trim()) is .Some(n) { return std.num.min<u64>(n, ROUND.to_u64()).to_f32() }
+        if line.starts_with("int: ") && number(line[5..line.len()].trim()) is .Some(n) { return n.to_f32() }
     }
     ROUND
 }

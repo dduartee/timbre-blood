@@ -15,7 +15,6 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         v.col("app", ui.Box { h: .Fill }) { mut v =>
             v.row("top", ui.Box { h: .Fill }) { mut v =>
                 sidebar(s, mut v)
-                rule_down(s, mut v, "edge")
                 v.stack("content", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
                     page(s, mut v)
                     chrome(s, mut v)
@@ -23,7 +22,6 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 v.on_input { move e => right_click(e, .Page) }
                 queue(s, mut v)
             }
-            rule(s, mut v, "line")
             player(s, mut v)
         }
         carried(s, mut v)
@@ -33,7 +31,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 }
 
 /// How wide a page's content is.
-fn State.inner(s: State) -> f32 { s.w - SIDEBAR - 1.0 - 2.0 * INSET - (if s.show_queue { QUEUE } else { 0.0 }) }
+fn State.inner(s: State) -> f32 { s.w - SIDEBAR - 2.0 * INSET - (if s.show_queue { QUEUE } else { 0.0 }) }
 
 /// Whether a page has room for a column beside its songs.
 fn State.has_side(s: State) -> bool { !s.show_queue && s.inner() >= 700.0 }
@@ -74,7 +72,7 @@ fn shortcuts(s: State, mut v: ui.View<Msg>) {
 
 fn sidebar(s: State, mut v: ui.View<Msg>) {
     let p = s.theme
-    v.col("sidebar", ui.Box { w: .Fixed(SIDEBAR), h: .Fill, pad: ui.Insets { left: 12.0, top: 16.0, right: 12.0, bottom: 14.0 }, style: v.style(ui.Style { bg: .Some(p.bg) }) }) { mut v =>
+    v.col("sidebar", ui.Box { w: .Fixed(SIDEBAR), h: .Fill, pad: ui.Insets { left: 12.0, top: 16.0, right: 12.0, bottom: 14.0 }, style: v.style(ui.Style { bg: .Some(p.surface) }) }) { mut v =>
         v.row("brand", ui.Box { h: .Fixed(32.0), gap: 9.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
             icon(s, mut v, "logo", "timbre", .Accent, 24.0)
             v.text("name", "Timbre", v.style(s.strong(19.0)))
@@ -114,7 +112,7 @@ fn section(s: State, mut v: ui.View<Msg>, i: u64, n: Section) {
     let folds = n is .Pins | .Playlists
     // A playlist held over the pins lands there.
     let onto = n is .Pins && s.drag is .Some(d) && d.of is .Playlist && d.to == 1
-    v.col(title, ui.Box { gap: 2.0, style: v.style(ui.Style { radius: s.theme.round, bg: .Some(if onto { p.accent.with_alpha(0.16) } else { ui.Color.clear() }) }) }) { mut v =>
+    v.col(title, ui.Box { gap: 2.0, style: v.style(ui.Style { radius: s.theme.round, bg: .Some(if onto { p.surface.mix_srgb(p.accent, 0.16) } else { ui.Color.clear() }) }) }) { mut v =>
         v.row("head", ui.Box {}) { mut v =>
             nav_row(
                 s, mut v, title, glyph, 18.0, REGULAR, s.under(n), if !folds { "" } else if open { "chevron-down" } else { "chevron-right" },
@@ -279,8 +277,7 @@ fn queue(s: State, mut v: ui.View<Msg>) {
     let open = v.spring("queue", if s.show_queue { 1.0 } else { 0.0 }, ui.motion.SNAP)
     if open <= 0.001 { return }
     v.row("queue", ui.Box { w: .Fixed(QUEUE * clamp(open, 0.0, 1.0)), h: .Fill, style: v.style(ui.Style { bg: .Some(p.surface), clip_children: true }) }) { mut v =>
-        rule_down(s, mut v, "edge")
-        v.col("inner", ui.Box { w: .Fixed(QUEUE - 1.0), h: .Fill, gap: 12.0, pad: ui.Insets { left: 12.0, top: 18.0, right: 12.0 } }) { mut v =>
+        v.col("inner", ui.Box { w: .Fixed(QUEUE), h: .Fill, gap: 12.0, pad: ui.Insets { left: 12.0, top: 18.0, right: 12.0 } }) { mut v =>
             v.row("head", ui.Box { gap: 4.0, align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
                 line(mut v, "title", "Up Next", s.strong(15.0))
                 if !s.guest() && !s.own_queue { icon_button(s, mut v, "Refresh queue", "refresh", .Secondary, 26.0, 14.0, .RefreshQueue) }
@@ -366,7 +363,7 @@ fn player(s: State, mut v: ui.View<Msg>) {
     let left = if full { room - SONG - right } else { std.num.max<f32>((room - right) * 1.35 / 2.3, 420.0) }
     let middle = room - right - left
     let style = v.style(ui.Style { bg: .Some(p.bar) })
-    v.row("player", ui.Box { h: .Fixed(BAR - 1.0), gap: 20.0, align: .Center, pad: ui.Insets.xy(20.0, 0.0), style }) { mut v =>
+    v.row("player", ui.Box { h: .Fixed(BAR), gap: 20.0, align: .Center, pad: ui.Insets.xy(20.0, 0.0), style }) { mut v =>
         v.row("transport", ui.Box { w: .Fixed(left), h: .Fill, gap: 8.0, align: .Center }) { mut v =>
             play_button(s, mut v, "play", 38.0, 16.0, s.now.playing, false, .TogglePlay)
             icon_button(s, mut v, "Previous", "previous", .Secondary, 30.0, 16.0, .Skip { forward: false })

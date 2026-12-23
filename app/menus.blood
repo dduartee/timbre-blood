@@ -598,8 +598,8 @@ fn device_menu(s: State, mut v: ui.View<Msg>) {
         if s.speaker.active && s.now.quality.len() > 0 {
             let lossless = s.now.quality.starts_with("Lossless")
             let style = v.style(ui.Style {
-                radius: 6.0, bg: .Some(if lossless { p.accent.with_alpha(0.14) } else { p.hover }), border_w: 1.0
-                border: .Some(if lossless { p.accent.with_alpha(0.4) } else { p.track })
+                radius: 6.0, bg: .Some(if lossless { p.tint() } else { p.hover }), border_w: 1.0
+                border: .Some(if lossless { p.bg.mix_srgb(p.accent, 0.4) } else { p.track })
             })
             v.row("quality", ui.Box { w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style }) { mut v =>
                 v.text("text", s.now.quality, v.style(type(10.5, SEMIBOLD, if lossless { p.accent } else { p.secondary })))

@@ -107,7 +107,7 @@ fn chosen_bar(s: State, mut v: ui.View<Msg>) {
         ui.Box {
             h: .Fixed(44.0), gap: 6.0, align: .Center, pad: ui.Insets { left: 14.0, right: 8.0 }
             style: v.style(ui.Style {
-                radius: s.theme.round, bg: .Some(p.accent.with_alpha(0.12)), border_w: 1.0, border: .Some(p.accent.with_alpha(0.35))
+                radius: s.theme.round, bg: .Some(p.tint()), border_w: 1.0, border: .Some(p.bg.mix_srgb(p.accent, 0.38))
             })
         }
     ) { mut v =>

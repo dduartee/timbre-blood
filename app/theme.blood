@@ -7,10 +7,13 @@ const ROUND: f32 = 8.0
 pub struct Palette {
     /// How round corners are.
     round: f32 = ROUND
+    /// How round the desktop makes its windows, for the look that follows it.
+    corner: Option<f32> = .None
     dark: bool
     bg: ui.Color
-    side: ui.Color
+    /// The top bar and the player.
     bar: ui.Color
+    /// The sidebar, the queue and whatever lies on the page.
     surface: ui.Color
     hover: ui.Color
     pressed: ui.Color
@@ -37,11 +40,18 @@ pub fn Palette.of(look: Look, source: str) -> Palette {
     match look {
         .Omarchy | .AlbumArt => if source.len() > 0 { Palette.parse(source) } else { Palette.of(.SpotifyDark, "") }
         // The Go app's three built-in themes (`internal/view/theme.go`).
-        .SpotifyDark => Palette.fixed(true, [0x0A0A0A, 0x0F0F0F, 0x1A1A1A, 0x222222, 0x1E1E1E, 0x2A2A2A, 0xFFFFFF, 0x8A8A8A, 0x788393, 0x1ED760, 0x3BE477, 0x000000, 0xFF5A5F, 0xF59E0B, 0x1C2B22])
-        .Daylight => Palette.fixed(false, [0xFFFFFF, 0xF5F7F9, 0xE9EEF3, 0xDDE4EC, 0xE1E6EC, 0xC6D0DC, 0x11161C, 0x586472, 0x6B7280, 0x15803D, 0x166534, 0xFFFFFF, 0xDC2626, 0xB45309, 0xDFF2E6])
-        .Midnight => Palette.fixed(true, [0x090F1D, 0x0E172A, 0x16233E, 0x1E2F52, 0x1D2C4A, 0x2B3F68, 0xF1F5FD, 0x8E9FBE, 0x788393, 0x1ED760, 0x3BE477, 0x041309, 0xF87171, 0xFBBF24, 0x132740])
+        .SpotifyDark => Palette.fixed(true, [0x0F0F0F, 0x000000, 0x171717, 0x222222, 0x2A2A2A, 0x252525, 0x333333, 0xFFFFFF, 0x8E8E8E, 0x788393, 0x1ED760, 0x3BE477, 0x000000, 0xFF5A5F, 0xF59E0B, 0x1C2B22])
+        .Daylight => Palette.fixed(false, [0xFFFFFF, 0xE8EDF2, 0xF4F7FA, 0xE9EEF3, 0xDDE4EC, 0xE1E6EC, 0xC6D0DC, 0x11161C, 0x586472, 0x6B7280, 0x15803D, 0x166534, 0xFFFFFF, 0xDC2626, 0xB45309, 0xDFF2E6])
+        .Midnight => Palette.fixed(true, [0x0B1222, 0x040812, 0x121D34, 0x1A2947, 0x23355A, 0x1F2F50, 0x2D426E, 0xF1F5FD, 0x8E9FBE, 0x788393, 0x1ED760, 0x3BE477, 0x041309, 0xF87171, 0xFBBF24, 0x132740])
     }
 }
+
+/// The corners of something that is `own` round by itself, or as round as the desktop's windows, up
+/// to `most`, when the look follows it.
+fn Palette.corners(p: Palette, most: f32, own: f32) -> f32 { if p.corner is .Some(c) { std.num.min<f32>(c, most) } else { own } }
+
+/// Behind what is chosen.
+fn Palette.tint(p: Palette) -> ui.Color { p.bg.mix_srgb(p.accent, if p.dark { 0.15 } else { 0.12 }) }
 
 /// What the colors come from. `tones` are the cover's, when the look follows it.
 @derive(Copy, Eq) pub struct Outfit { look: Look, tones: Option<Tones> = .None }
@@ -77,7 +87,7 @@ pub fn State.fade_on(mut s: State, now: u64) -> bool {
 /// `a` on its way to `b`: at 0 it is `a`, at 1 it is `b`.
 pub fn Palette.between(a: Palette, b: Palette, t: f32) -> Palette {
     Palette {
-        round: b.round, dark: b.dark, bg: a.bg.mix_srgb(b.bg, t), side: a.side.mix_srgb(b.side, t), bar: a.bar.mix_srgb(b.bar, t), surface: a.surface.mix_srgb(b.surface, t)
+        round: b.round, corner: b.corner, dark: b.dark, bg: a.bg.mix_srgb(b.bg, t), bar: a.bar.mix_srgb(b.bar, t), surface: a.surface.mix_srgb(b.surface, t)
         hover: a.hover.mix_srgb(b.hover, t), pressed: a.pressed.mix_srgb(b.pressed, t), line: a.line.mix_srgb(b.line, t), track: a.track.mix_srgb(b.track, t), text: a.text.mix_srgb(b.text, t)
         secondary: a.secondary.mix_srgb(b.secondary, t), muted: a.muted.mix_srgb(b.muted, t), accent: a.accent.mix_srgb(b.accent, t), accent_hover: a.accent_hover.mix_srgb(b.accent_hover, t)
         on_accent: a.on_accent.mix_srgb(b.on_accent, t), danger: a.danger.mix_srgb(b.danger, t), warning: a.warning.mix_srgb(b.warning, t)
@@ -99,13 +109,13 @@ pub fn State.tones(s: State) -> Option<Tones> { .Some(s.covers.lookup_str(s.now.
 
 pub fn Look.title(look: Look) -> str { match look { .Omarchy => "Omarchy", .AlbumArt => "Album Art", .SpotifyDark => "Spotify Dark", .Daylight => "Daylight", .Midnight => "Midnight" } }
 
-/// `c` is the background, surface, hovered, pressed, line, stronger line, text, secondary, muted,
+/// `c` is the background, bars, surface, hovered, pressed, line, stronger line, text, secondary, muted,
 /// accent, hovered accent, on accent, danger, warning and wash.
-priv fn Palette.fixed(dark: bool, c: [u32; 15]) -> Palette {
+priv fn Palette.fixed(dark: bool, c: [u32; 16]) -> Palette {
     Palette {
-        dark, bg: solid(c[0]), side: solid(c[1]), bar: solid(c[1]), surface: solid(c[1]), hover: solid(c[2]), pressed: solid(c[3]), line: solid(c[4]), track: solid(c[5])
-        text: solid(c[6]), secondary: solid(c[7]), muted: solid(c[8]), accent: solid(c[9]), accent_hover: solid(c[10]), on_accent: solid(c[11]), danger: solid(c[12]), warning: solid(c[13])
-        scrim_top: solid(0x0A0A0A), scrim_low: solid(0x0A0A0A), wash: solid(c[14])
+        dark, bg: solid(c[0]), bar: solid(c[1]), surface: solid(c[2]), hover: solid(c[3]), pressed: solid(c[4]), line: solid(c[5]), track: solid(c[6])
+        text: solid(c[7]), secondary: solid(c[8]), muted: solid(c[9]), accent: solid(c[10]), accent_hover: solid(c[11]), on_accent: solid(c[12]), danger: solid(c[13]), warning: solid(c[14])
+        scrim_top: solid(0x0A0A0A), scrim_low: solid(0x0A0A0A), wash: solid(c[15])
     }
 }
 
@@ -127,7 +137,6 @@ pub fn Palette.parse(source: str) -> Palette {
     Palette {
         dark: !light
         bg: solid(bg)
-        side: solid(bg)
         bar: solid(bar)
         surface: solid(surface)
         hover: solid(hover)
