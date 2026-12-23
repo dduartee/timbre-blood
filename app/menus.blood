@@ -623,7 +623,10 @@ fn device_menu(s: State, mut v: ui.View<Msg>) {
         .Ready => if s.speaker.active { "Playing here" } else { HERE }, .Downloading | .Starting => "Getting ready…",
         .Pairing => "Finish setting up", .Off => "Off", _ => "Set up"
     }
-    device_row(s, mut v, "here", "This computer", about, "local-audio", s.speaker.active, if ready { .Activate } else { .Go(.Settings) })
+    v.row("this", ui.Box { gap: 4.0, align: .Center, pad: ui.Insets { right: if ready { 6.0 } else { 0.0 } } }) { mut v =>
+        device_row(s, mut v, "here", "This computer", about, "local-audio", s.speaker.active, if ready { .Activate } else { .OpenSpeaker })
+        if ready { icon_button(s, mut v, "Soloist settings", "settings", .Secondary, 30.0, 16.0, .OpenSpeaker) }
+    }
     for d in s.others() {
         let on = !s.speaker.active && d.name == s.now.device
         device_row(s, mut v, d.id, d.name, if on { "Playing here" } else { d.kind }, "devices", on, .Transfer(d.id.clone()))

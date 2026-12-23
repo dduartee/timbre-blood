@@ -321,6 +321,7 @@ priv fn State.show(mut s: State, move place: Place) {
     s.chosen = []
     s.marked = .None
     s.anchor = ""
+    s.reveal = false
     s.oldest = false
     s.saved_only = false
     s.expanded = ""
@@ -1198,6 +1199,11 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 
         .SetLook(look) => s.prefs.look = look
         .SetLayout(layout) => s.prefs.layout = layout
+        .OpenSpeaker => {
+            s.menu = .None
+            s.go(.Settings)
+            s.reveal = true
+        }
         .TogglePins => s.prefs.pins_open = !s.prefs.pins_open
         .TogglePlaylists => s.prefs.playlists_open = !s.prefs.playlists_open
         .TogglePin(card) => {

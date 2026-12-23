@@ -225,16 +225,18 @@ fn chrome(s: State, mut v: ui.View<Msg>) {
         v.row("account", ui.Box { w: .Fixed(side), h: .Fill, gap: 10.0, align: .Center, justify: .End }) { mut v =>
             // A page that asks for it has the button itself.
             if s.guest() && !(s.session is .Starting) && !s.invites() { connect_button(s, mut v) }
+            // Trouble with this computer's player is told of here, so that is where it leads.
             let alert = s.speaker.phase is .Failed || s.expiring()
+            let open = if alert { Msg.OpenSpeaker } else { Msg.Go(.Settings) }
             v.stack("Settings", ui.Box { w: .Fixed(36.0), h: .Fixed(36.0) }) { mut v =>
                 if s.photo.len() > 0 {
                     let ring = v.style(ui.Style { corners: .Circle, border_w: 1.5, border: .Some(if s.place is .Settings { p.accent } else { ui.Color.clear() }), bg: .Some(p.surface), hover_bg: .Some(p.hover) })
                     v.row("open", icon_box(36.0, ring)) { mut v =>
-                        v.on_click(.Go(.Settings))
+                        v.on_click(move open)
                         v.describe(0, "Settings")
                         cover(s, mut v, "photo", s.photo, 28.0, 14.0)
                     }
-                } else { bar_button(s, mut v, "Settings", "settings", s.place is .Settings, .Go(.Settings)) }
+                } else { bar_button(s, mut v, "Settings", "settings", s.place is .Settings, move open) }
                 if alert {
                     v.col("alert", ui.Box { h: .Fill, align: .End, justify: .End }) { mut v =>
                         v.rect(

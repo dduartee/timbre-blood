@@ -273,6 +273,12 @@ priv fn field_id(path: [str]) -> ui.Id {
 /// The search in the open artist or list.
 pub fn find_id(is_artist: bool) -> ui.Id { if is_artist { field_id(["artist", "tabs", "box", "find", "field"]) } else { field_id(["list", "main", "page", "head", "bar", "box", "find", "field"]) } }
 
+/// What this computer is set up to play with in the settings, and the area it scrolls in.
+pub fn State.speaker_id(s: State) -> (ui.Id, ui.Id) {
+    let area = field_id(["settings", s.page_key()])
+    (area.child("inner").child("speaker"), area)
+}
+
 /// The filter of the library, and of the podcasts.
 pub fn filter_id() -> ui.Id { field_id(["shelf", "tools", "box", "filter", "field"]) }
 

@@ -150,6 +150,7 @@ fn look_steps() -> Vec<Step> {
         Step.Tell(.SetLook(.SpotifyDark)), .Tell(.SetLayout(.Docked)), .Tell(.ToggleQueue), .Wait(800), .Shot("l_docked"), .Tell(.SetLook(.Omarchy)), .Tell(.SetLayout(.Floating))
         .Tell(.Go(.Open(artist()))), .Wait(900), .Shot("l_artist"), .Tell(.ShowSong { lyrics: true }), .Wait(900), .Shot("l_lyrics"), .Tell(.Go(.Settings)), .Wait(600), .Shot("l_settings")
         .RightClick { x: 300.0, y: 700.0 }, .Wait(300), .Shot("l_menu"), .Tell(.Popup(timbre.Menu { of: .Looks, x: 300.0, y: 400.0 })), .Wait(300), .Shot("l_looks")
+        .Tell(.Go(.Home)), .Tell(.OpenSpeaker), .Wait(600), .Shot("l_speaker")
     ] { out.push(step.clone()) }
     out
 }

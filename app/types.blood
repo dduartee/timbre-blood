@@ -316,6 +316,8 @@ pub enum Msg {
 
     SetLook(Look)
     SetLayout(Layout)
+    /// Opens the settings where this computer is set up to play.
+    OpenSpeaker
     TogglePins
     TogglePlaylists
     TogglePin(Card)
@@ -480,6 +482,8 @@ pub struct State {
     /// How far the queue is scrolled, and when it last was by a song held near its edge.
     queue_y: f32 = 0.0
     slid_ns: u64 = 0
+    /// Whether the settings are to be scrolled to this computer's player.
+    reveal: bool = false
     /// The row that was let go of last, until it has landed at `landed_ns`.
     landed: Option<(Dragged, u64)> = .None
     landed_ns: u64 = 0

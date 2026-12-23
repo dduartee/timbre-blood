@@ -253,25 +253,39 @@ fn has_canvas(mut r: ui.app.Runner<ui.app.Main, Msg>) -> bool {
 const EDGE: f32 = 36.0
 const SLIDE: f32 = 640.0
 
-/// Scrolls the queue while a song is held near its top or bottom. True while it moves.
+/// Scrolls what only the app itself moves: the settings to what they were opened for, and the queue
+/// while a song is held near its top or bottom. True while the queue moves.
 pub fn scroll_along(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, now: u64) -> bool {
-    if !s.show_queue { return false }
+    if !s.reveal && !s.show_queue { return false }
     let .Some(at) = r.find_slot(ui.app.MAIN) else { return false }
     let .Some(slot) = r.take_slot(at) else { return false }
     let moving = false
-    let id = queue_id()
-    if s.drag is .Some(d) && d.of is .Queue && slot.session.scene.rect_of(id) is .Some(box) {
-        let near = if d.hand < box.y + EDGE { d.hand - box.y - EDGE } else if d.hand > box.y + box.h - EDGE { d.hand - box.y - box.h + EDGE } else { 0.0 }
-        if near != 0.0 {
-            // The first step has no time before it to go by.
-            let ns = std.num.min<u64>(now - s.slid_ns, 2 * FADE_STEP_NS)
-            moving = scroll_area(mut slot.session.scene, id, "list", clamp(near / EDGE, -1.0, 1.0) * SLIDE * ns.to_f32() / SECOND.to_f32(), now)
+    let moved = false
+    if s.reveal {
+        let (part, area) = s.speaker_id()
+        // They are there once the page has been drawn.
+        if slot.session.scene.rect_of(part) is .Some(to) && slot.session.scene.rect_of(area) is .Some(from) {
+            moved = scroll_area(mut slot.session.scene, area, "inner", to.y - from.y, now)
+            s.reveal = false
         }
-        s.slid_ns = now
     }
-    let y = slot.session.scene.eph.scroll_at(id, now).x
-    let moved = y != s.queue_y
-    if moved { s.slide(y) }
+    if s.show_queue {
+        let id = queue_id()
+        if s.drag is .Some(d) && d.of is .Queue && slot.session.scene.rect_of(id) is .Some(box) {
+            let near = if d.hand < box.y + EDGE { d.hand - box.y - EDGE } else if d.hand > box.y + box.h - EDGE { d.hand - box.y - box.h + EDGE } else { 0.0 }
+            if near != 0.0 {
+                // The first step has no time before it to go by.
+                let ns = std.num.min<u64>(now - s.slid_ns, 2 * FADE_STEP_NS)
+                moving = scroll_area(mut slot.session.scene, id, "list", clamp(near / EDGE, -1.0, 1.0) * SLIDE * ns.to_f32() / SECOND.to_f32(), now)
+            }
+            s.slid_ns = now
+        }
+        let y = slot.session.scene.eph.scroll_at(id, now).x
+        if y != s.queue_y {
+            s.slide(y)
+            moved = true
+        }
+    }
     r.restore_slot(at, move slot)
     if moved { r.invalidate_all() }
     moving
