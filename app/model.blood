@@ -1178,6 +1178,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
 
         .SetLook(look) => s.prefs.look = look
+        .SetLayout(layout) => s.prefs.layout = layout
         .TogglePins => s.prefs.pins_open = !s.prefs.pins_open
         .TogglePlaylists => s.prefs.playlists_open = !s.prefs.playlists_open
         .TogglePin(card) => {

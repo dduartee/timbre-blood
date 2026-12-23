@@ -107,8 +107,89 @@ fn look_settings(s: State, width: f32, mut v: ui.View<Msg>) {
                 }
             }
         }
+        v.row("layout", ui.Box { align: .Center, pad: ui.Insets { left: REACH, top: 10.0, right: REACH } }) { mut v =>
+            line(mut v, "title", "Layout", type(14.0, MEDIUM, p.text))
+            v.text("now", s.prefs.layout.title(), v.style(s.plain(12.5)))
+        }
+        v.row("layouts", ui.Box { gap: 12.0 }) { mut v =>
+            for layout in LAYOUTS {
+                let on = s.prefs.layout == layout
+                let style = v.style(ui.Style { radius: p.corners(8.0, 10.0), bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover) })
+                v.col(layout.title(), ui.Box { w: .Fixed(half), gap: 10.0, align: .Center, pad: ui.Insets { left: 16.0, top: 14.0, right: 16.0, bottom: 12.0 }, style }) { mut v =>
+                    v.on_click(.SetLayout(layout))
+                    layout_picture(s, layout, on, mut v)
+                    v.row("name", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        v.rect("dot", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), style: v.style(ui.Style { corners: .Circle, border_w: if on { 4.0 } else { 1.5 }, border: .Some(if on { p.accent } else { p.track }), bg: .Some(if on { p.on_accent } else { ui.Color.clear() }) }) })
+                        v.text("text", layout.title(), v.style(type(13.5, MEDIUM, if on { p.accent } else { p.text })))
+                    }
+                }
+            }
+        }
     }
 }
+
+/// The window in small, laid out one way.
+fn layout_picture(s: State, layout: Layout, on: bool, mut v: ui.View<Msg>) {
+    let p = s.theme
+    let apart = layout is .Floating
+    let (gap, round, side, queue): (f32, f32, f32, f32) = if apart { (4.0, 5.0, 32.0, 24.0) } else { (0.0, 0.0, 36.0, 26.0) }
+    let ends = if apart { 5.0f32 } else { 0.0 }
+    let frame = v.style(ui.Style { radius: 8.0, clip_children: true, border_w: 1.5, border: .Some(if on { p.accent } else { p.track }), bg: .Some(p.bar) })
+    v.stack("picture", ui.Box { w: .Fixed(164.0), h: .Fixed(102.0), pad: ui.Insets.all(1.5), style: frame }) { mut v =>
+        v.col("window", ui.Box { h: .Fill }) { mut v =>
+            v.row("bar", ui.Box { h: .Fixed(14.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                bit(mut v, "logo", 5.0, 5.0, p.accent)
+                bit(mut v, "name", 12.0, 2.5, p.text)
+                v.space()
+                bit(mut v, "home", 6.0, 6.0, p.surface)
+                bit(mut v, "search", 42.0, 6.0, p.surface)
+                v.space()
+                bit(mut v, "account", 6.0, 6.0, p.surface)
+            }
+            v.row("panels", ui.Box { h: .Fill, gap, pad: ui.Insets.xy(ends, 0.0) }) { mut v =>
+                let panel = v.style(ui.Style { radius: round, clip_children: true, bg: .Some(p.surface) })
+                v.col("side", ui.Box { w: .Fixed(side), h: .Fill, gap: 4.0, pad: ui.Insets.all(5.0), style: panel }) { mut v =>
+                    bit(mut v, "head", 18.0, 3.0, p.muted)
+                    for (i, w) in [(0u64, 22.0f32), (1u64, 16.0f32), (2u64, 20.0f32), (3u64, 15.0f32)] { bit(mut v, "row${i}", w, 2.5, p.track) }
+                }
+                v.col("page", ui.Box { h: .Fill, gap: 5.0, pad: ui.Insets.all(6.0), style: v.style(ui.Style { radius: round, clip_children: true, bg: .Some(p.bg) }) }) { mut v =>
+                    v.row("cards", ui.Box { gap: 4.0 }) { mut v =>
+                        for i in 0..3u64 { v.rect("card${i}", ui.Box { h: .Fixed(20.0), style: v.style(ui.Style { radius: 3.0, bg: .Some(if i == 0 { p.tint() } else { p.hover }) }) }) }
+                    }
+                    for (i, w) in [(0u64, 48.0f32), (1u64, 38.0f32), (2u64, 44.0f32)] {
+                        v.row_ix(i, ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                            v.rect("cover", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: v.style(ui.Style { radius: 1.5, bg: .Some(p.hover) }) })
+                            bit(mut v, "title", w, 3.0, p.hover)
+                        }
+                    }
+                }
+                v.col("queue", ui.Box { w: .Fixed(queue), h: .Fill, gap: 4.0, pad: ui.Insets.xy(4.0, 5.0), style: panel }) { mut v =>
+                    bit(mut v, "head", 13.0, 2.5, p.muted)
+                    for i in 0..4u64 {
+                        v.row_ix(i, ui.Box { gap: 3.0, align: .Center }) { mut v =>
+                            v.rect("cover", ui.Box { w: .Fixed(5.0), h: .Fixed(5.0), style: v.style(ui.Style { radius: 1.0, bg: .Some(p.hover) }) })
+                            v.rect("title", ui.Box { h: .Fixed(2.5), style: v.style(ui.Style { radius: 1.0, bg: .Some(p.track) }) })
+                        }
+                    }
+                }
+            }
+            v.row("player", ui.Box { h: .Fixed(15.0), gap: 5.0, align: .Center, pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
+                bit(mut v, "play", 7.0, 7.0, p.accent)
+                v.stack("seek", ui.Box { w: .Fixed(44.0), h: .Fixed(2.5) }) { mut v =>
+                    bit(mut v, "all", 44.0, 2.5, p.track)
+                    bit(mut v, "played", 18.0, 2.5, p.text)
+                }
+                v.space()
+                v.rect("cover", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: v.style(ui.Style { radius: 1.5, bg: .Some(p.hover) }) })
+                bit(mut v, "title", 20.0, 2.5, p.track)
+                v.space()
+                bit(mut v, "queue", 5.0, 5.0, p.track)
+            }
+        }
+    }
+}
+
+fn bit(mut v: ui.View<Msg>, key: str, w: f32, h: f32, ink: ui.Color) { v.rect(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(ui.Style { corners: .Capsule, bg: .Some(ink) }) }) }
 
 // Playing on this computer
 

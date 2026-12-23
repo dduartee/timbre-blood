@@ -7,6 +7,9 @@ const QUEUE: f32 = 316.0
 const SONG: f32 = 380.0
 /// A page's left and right margins.
 const INSET: f32 = 28.0
+/// Between the panels, and how round they are, when they float.
+const GAP: f32 = 8.0
+const PANEL_ROUND: f32 = 10.0
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
     let p = s.theme
@@ -14,9 +17,10 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         shortcuts(s, mut v)
         v.col("app", ui.Box { h: .Fill }) { mut v =>
             chrome(s, mut v)
-            v.row("top", ui.Box { h: .Fill }) { mut v =>
+            v.row("top", ui.Box { h: .Fill, pad: ui.Insets.xy(s.gap(), 0.0) }) { mut v =>
                 sidebar(s, mut v)
-                v.stack("content", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(p.bg), clip_children: true }) }) { mut v => page(s, mut v) }
+                v.spacer("gap", .Fixed(s.gap()), .Fixed(1.0))
+                v.stack("content", ui.Box { h: .Fill, style: v.style(s.panel(p.bg)) }) { mut v => page(s, mut v) }
                 v.on_input { move e => right_click(e, .Page) }
                 queue(s, mut v)
             }
@@ -28,8 +32,13 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     }
 }
 
+/// How far apart the panels are, and from the window's sides.
+fn State.gap(s: State) -> f32 { if s.prefs.layout is .Floating { GAP } else { 0.0 } }
+
+fn State.panel(s: State, bg: ui.Color) -> ui.Style { ui.Style { bg: .Some(bg), radius: if s.prefs.layout is .Floating { PANEL_ROUND } else { 0.0 }, clip_children: true } }
+
 /// How wide a page's content is.
-fn State.inner(s: State) -> f32 { s.w - SIDEBAR - 2.0 * INSET - (if s.show_queue { QUEUE } else { 0.0 }) }
+fn State.inner(s: State) -> f32 { s.w - SIDEBAR - 2.0 * INSET - 3.0 * s.gap() - (if s.show_queue { QUEUE + s.gap() } else { 0.0 }) }
 
 /// Whether a page has room for a column beside its songs.
 fn State.has_side(s: State) -> bool { !s.show_queue && s.inner() >= 700.0 }
@@ -69,7 +78,7 @@ fn shortcuts(s: State, mut v: ui.View<Msg>) {
 // Sidebar
 
 fn sidebar(s: State, mut v: ui.View<Msg>) {
-    v.col("sidebar", ui.Box { w: .Fixed(SIDEBAR), h: .Fill, pad: ui.Insets.xy(12.0, 14.0), style: v.style(ui.Style { bg: .Some(s.theme.surface) }) }) { mut v =>
+    v.col("sidebar", ui.Box { w: .Fixed(SIDEBAR), h: .Fill, pad: ui.Insets.xy(12.0, 14.0), style: v.style(s.panel(s.theme.surface)) }) { mut v =>
         nav_row(s, mut v, "My Library", "library", 19.0, SEMIBOLD, s.place is .Library, "", .None, .Go(.Library))
         v.scroll("sections", ui.Box { h: .Fill }) { mut v =>
             let sections = s.prefs.sections.view_of()
@@ -284,8 +293,8 @@ fn queue(s: State, mut v: ui.View<Msg>) {
     let p = s.theme
     let open = v.spring("queue", if s.show_queue { 1.0 } else { 0.0 }, ui.motion.SNAP)
     if open <= 0.001 { return }
-    v.row("queue", ui.Box { w: .Fixed(QUEUE * clamp(open, 0.0, 1.0)), h: .Fill, style: v.style(ui.Style { bg: .Some(p.surface), clip_children: true }) }) { mut v =>
-        v.col("inner", ui.Box { w: .Fixed(QUEUE), h: .Fill, gap: 12.0, pad: ui.Insets { left: 12.0, top: 18.0, right: 12.0, bottom: 14.0 } }) { mut v =>
+    v.row("queue", ui.Box { w: .Fixed((QUEUE + s.gap()) * clamp(open, 0.0, 1.0)), h: .Fill, pad: ui.Insets { left: s.gap() }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        v.col("inner", ui.Box { w: .Fixed(QUEUE), h: .Fill, gap: 12.0, pad: ui.Insets { left: 12.0, top: 18.0, right: 12.0, bottom: 14.0 }, style: v.style(s.panel(p.surface)) }) { mut v =>
             v.row("head", ui.Box { gap: 4.0, align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
                 line(mut v, "title", "Up Next", s.strong(15.0))
                 if !s.guest() && !s.own_queue { icon_button(s, mut v, "Refresh queue", "refresh", .Secondary, 26.0, 14.0, .RefreshQueue) }
@@ -445,7 +454,8 @@ fn toast(s: State, mut v: ui.View<Msg>) {
     let shown = v.spring("toast", if s.now_ns < s.toast_ns { 1.0 } else { 0.0 }, ui.motion.SNAP)
     if shown <= 0.01 { return }
     // Only the pill is an overlay: one over the whole window would take every click.
-    let pad = ui.Insets { left: SIDEBAR, right: if s.show_queue { QUEUE } else { 0.0 } }
+    let beside = 2.0 * s.gap()
+    let pad = ui.Insets { left: SIDEBAR + beside, right: if s.show_queue { QUEUE + beside } else { s.gap() } }
     v.col("toast", ui.Box { h: .Fill, align: .Center, pad }) { mut v =>
         v.space()
         let style = v.style(ui.Style {

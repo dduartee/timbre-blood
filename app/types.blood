@@ -306,6 +306,7 @@ pub enum Msg {
     Scroll { dy: f32, smooth: bool }
 
     SetLook(Look)
+    SetLayout(Layout)
     TogglePins
     TogglePlaylists
     TogglePin(Card)

@@ -3,10 +3,10 @@ namespace timbre
 
 pub struct Pixels { w: u64, h: u64, rgba: Vec<u8>, ratio: f32 = 1.0, tones: Tones = Tones {} }
 
-const ICONS: [str; 65] = [
+const ICONS: [str; 67] = [
     "albums", "arrow-left", "arrow-right", "artists", "bookmark", "bookmark-filled", "check", "chevron-down", "chevron-left", "chevron-right", "chevron-up", "close",
     "copy", "devices", "discover", "edit", "external", "eye", "eye-off", "filter", "folder", "font-size", "grip", "heart", "heart-filled", "home",
-    "keyboard", "library", "local-audio", "lyrics", "lyrics-sync", "microphone", "minus", "more", "next", "note", "pause", "pin", "pin-tilt",
+    "keyboard", "layout-docked", "layout-floating", "library", "local-audio", "lyrics", "lyrics-sync", "microphone", "minus", "more", "next", "note", "pause", "pin", "pin-tilt",
     "play", "play-next", "playlist", "playlist-add", "playlist-add-box", "plus", "podcasts", "previous", "queue", "queue-add", "refresh", "repeat",
     "search", "settings", "shuffle", "sliders", "song-info", "sort", "spotify", "theme", "timbre", "trash", "view-grid", "view-list", "volume", "volume_mute",
 ]

@@ -43,7 +43,12 @@ fn State.all_entries(s: State, of: Popup) -> Vec<Entry> {
         .Section(section) => s.section_entries(section)
         .Shelf(shelf) => s.shelf_entries(shelf)
         .Page => s.page_entries()
-        .Looks => [choice(s.look_name(look), "theme", s.prefs.look == look, .SetLook(look)) for look in LOOKS]
+        .Looks => {
+            let out: Vec<Entry> = [choice(s.look_name(look), "theme", s.prefs.look == look, .SetLook(look)) for look in LOOKS]
+            out.push(.Rule)
+            for layout in LAYOUTS { out.push(choice("${layout.title()} Layout", if layout is .Docked { "layout-docked" } else { "layout-floating" }, s.prefs.layout == layout, .SetLayout(layout))) }
+            out
+        }
         .New => [item("New playlist", "playlist", s.over(.Name(.Playlist([])))), item("New folder", "folder", s.over(.Name(.Folder(.None))))]
         .Sort => [choice(sort.title(), "", s.prefs.sort == sort, .SortBy(sort)) for sort in [Sort.Recent, Sort.Name, Sort.Count]]
         .Group => {
@@ -60,6 +65,7 @@ fn State.all_entries(s: State, of: Popup) -> Vec<Entry> {
 }
 
 pub const LOOKS: [Look; 5] = [.Omarchy, .AlbumArt, .SpotifyDark, .Daylight, .Midnight]
+pub const LAYOUTS: [Layout; 2] = [.Docked, .Floating]
 
 /// What the theme is called: the desktop's by its own name too.
 fn State.look_name(s: State, look: Look) -> str { if look is .Omarchy && s.desktop_name.len() > 0 { "Omarchy · ${s.desktop_name}" } else { look.title() } }

@@ -2,6 +2,8 @@
 namespace timbre
 
 @derive(Copy, Eq, std.Json) pub enum Look { Omarchy, AlbumArt, SpotifyDark, Daylight, Midnight }
+/// Whether the panels fill the window or lie apart in it.
+@derive(Copy, Eq, std.Json) pub enum Layout { Docked, Floating }
 @derive(Copy, Eq, std.Json) pub enum Sort { Recent, Name, Count }
 @derive(Copy, Eq, std.Json) pub enum Group { All, Kinds, Playlists, Albums, Artists, Podcasts, Folders }
 /// The sidebar's rows below My Library.
@@ -16,6 +18,7 @@ namespace timbre
 @derive(Eq, std.Json)
 pub struct Prefs {
     look: Look = .Omarchy
+    layout: Layout = .Docked
     list_view: bool = false
     sort: Sort = .Recent
     group: Group = .All
@@ -90,6 +93,8 @@ pub fn Prefs.remember_search(mut p: Prefs, query: str) {
     kept.truncate(SEARCHES)
     p.searches = move kept
 }
+
+pub fn Layout.title(l: Layout) -> str { match l { .Docked => "Docked", .Floating => "Floating" } }
 
 pub fn Shelf.title(h: Shelf) -> str {
     match h {
