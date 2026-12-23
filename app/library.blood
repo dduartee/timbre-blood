@@ -100,20 +100,11 @@ fn folders_page(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-/// An outlined button that opens a popup.
+/// A button that opens a popup.
 fn naming_button(s: State, mut v: ui.View<Msg>, label: str, of: Popup) {
-    let p = s.theme
-    v.row(
-        label,
-        ui.Box {
-            w: .Hug, h: .Fixed(32.0), align: .Center, pad: ui.Insets.xy(14.0, 0.0)
-            style: v.style(ui.Style {
-                radius: s.theme.round, border_w: 1.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover), border: .Some(p.track)
-            })
-        }
-    ) { mut v =>
+    v.row(label, button_box(s, mut v)) { mut v =>
         v.describe(0, label)
-        v.text("label", label, v.style(type(13.0, MEDIUM, p.text)))
+        v.text("label", label, v.style(type(12.5, MEDIUM, s.theme.text)))
     }
     v.on_input { move e => opened(e, of) }
 }

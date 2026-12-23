@@ -6,26 +6,40 @@ const EXPIRES_SOON: u64 = 30
 
 pub fn State.expiring(s: State) -> bool { s.build.version.len() > 0 && s.build.days <= EXPIRES_SOON }
 
+/// What a section's hovered lines reach past its text on both sides.
+const REACH: f32 = 12.0
+
 fn settings_page(s: State, mut v: ui.View<Msg>) {
     let width = std.num.min<f32>(s.inner(), 720.0)
-    v.scroll(s.page_key(), ui.Box { h: .Fill, pad: ui.Insets { left: INSET + (s.inner() - width) / 2.0, top: 28.0, bottom: 48.0 } }) { mut v =>
-        v.col("inner", ui.Box { w: .Fixed(width), gap: 36.0 }) { mut v =>
-            v.row("head", ui.Box { align: .Center }) { mut v =>
-                heading(s, mut v, "title", "Settings", 32.0)
-                tool(s, mut v, "Done", "check", "Done", false, .Back)
+    let left = INSET + (s.inner() - width) / 2.0
+    v.col("settings", ui.Box { h: .Fill }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed(76.0), align: .Center, pad: ui.Insets { left, top: 8.0, right: left } }) { mut v =>
+            heading(s, mut v, "title", "Settings", 32.0)
+            button(s, mut v, "Done", "close", false, .Back)
+        }
+        v.scroll(s.page_key(), ui.Box { h: .Fill, pad: ui.Insets { left: left - REACH } }) { mut v =>
+            v.col("inner", ui.Box { w: .Fixed(width + 2.0 * REACH), pad: ui.Insets { bottom: 48.0 } }) { mut v =>
+                account_settings(s, mut v)
+                between(s, mut v, "a")
+                look_settings(s, width, mut v)
+                between(s, mut v, "b")
+                speaker_settings(s, mut v)
+                between(s, mut v, "c")
+                keyboard_settings(s, width, mut v)
             }
-            account_settings(s, mut v)
-            look_settings(s, width, mut v)
-            speaker_settings(s, mut v)
-            keyboard_settings(s, width, mut v)
         }
     }
 }
 
+fn section_box(gap: f32) -> ui.Box { ui.Box { gap, pad: ui.Insets.xy(REACH, 28.0) } }
+
+/// The hairline between two sections.
+fn between(s: State, mut v: ui.View<Msg>, key: str) { v.col(key, ui.Box { pad: ui.Insets.xy(REACH, 0.0) }) { mut v => rule(s, mut v, "line") } }
+
 fn account_settings(s: State, mut v: ui.View<Msg>) {
     let p = s.theme
     let ready = s.session is .Ready
-    v.col("account", ui.Box { gap: 18.0 }) { mut v =>
+    v.col("account", section_box(18.0)) { mut v =>
         heading(s, mut v, "title", "Account", 18.0)
         v.row("who", ui.Box { gap: 16.0, align: .Center }) { mut v =>
             if s.photo.len() > 0 { cover(s, mut v, "photo", s.photo, 56.0, 28.0) } else {
@@ -38,46 +52,44 @@ fn account_settings(s: State, mut v: ui.View<Msg>) {
                     line(mut v, "text", if ready { "Connected to Spotify" } else { "Not connected" }, s.plain(12.5))
                 }
             }
-            if s.guest() { connect_button(s, mut v) } else { outline(s, mut v, "Sign out", true, .SignOut) }
+            if s.guest() { connect_button(s, mut v) } else { button(s, mut v, "Sign out", "", true, .SignOut) }
         }
     }
 }
 
-/// An outlined button.
-fn outline(s: State, mut v: ui.View<Msg>, label: str, bad: bool, move msg: Msg) {
-    let p = s.theme
-    let ink = if bad { p.danger } else { p.text }
-    let style = v.style(ui.Style {
-        radius: s.theme.round, border_w: 1.0, bg: .Some(ui.Color.clear())
-        hover_bg: .Some(if bad { p.danger.with_alpha(0.12) } else { p.hover })
-        border: .Some(if bad { p.danger.with_alpha(0.45) } else { p.track })
-    })
-    v.row(label, ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, pad: ui.Insets.xy(14.0, 0.0), style }) { mut v =>
+/// A quiet button, in the color of danger when it takes something away.
+fn button(s: State, mut v: ui.View<Msg>, label: str, glyph: str, bad: bool, move msg: Msg) {
+    v.row(label, button_box(s, mut v)) { mut v =>
         v.on_click(move msg)
-        v.text("label", label, v.style(type(13.0, MEDIUM, ink)))
+        if glyph.len() > 0 { icon(s, mut v, "icon", glyph, .Text, 14.0) }
+        v.text("label", label, v.style(type(12.5, MEDIUM, if bad { s.theme.danger } else { s.theme.text })))
     }
+}
+
+fn button_box(s: State, mut v: ui.View<Msg>) -> ui.Box {
+    let p = s.theme
+    let style = v.style(ui.Style { radius: p.corners(8.0, 17.0), border_w: 1.0, border: .Some(p.track), bg: .Some(p.hover), hover_bg: .Some(p.pressed) })
+    ui.Box { w: .Hug, h: .Fixed(34.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0), style }
 }
 
 // Appearance
 
 fn look_settings(s: State, width: f32, mut v: ui.View<Msg>) {
     let p = s.theme
-    v.col("appearance", ui.Box { gap: 14.0 }) { mut v =>
-        v.row("head", ui.Box { align: .Center }) { mut v =>
+    let half = (width + 2.0 * REACH - 12.0) / 2.0
+    v.col("appearance", ui.Box { gap: 18.0, pad: ui.Insets.xy(0.0, 28.0) }) { mut v =>
+        v.row("head", ui.Box { align: .Center, pad: ui.Insets.xy(REACH, 0.0) }) { mut v =>
             heading(s, mut v, "title", "Appearance", 18.0)
             v.text("now", s.look_name(s.prefs.look), v.style(s.plain(13.0)))
         }
-        v.col("looks", ui.Box { gap: 10.0 }) { mut v =>
-            for half in 0..(LOOKS.len + 1) / 2 {
-                v.row_ix(half, ui.Box { gap: 10.0 }) { mut v =>
-                    for i in half * 2..std.num.min<u64>(half * 2 + 2, LOOKS.len) {
+        v.col("looks", ui.Box { gap: 4.0 }) { mut v =>
+            for row in 0..(LOOKS.len + 1) / 2 {
+                v.row_ix(row, ui.Box { gap: 12.0 }) { mut v =>
+                    for i in row * 2..std.num.min<u64>(row * 2 + 2, LOOKS.len) {
                         let look = LOOKS[i]
                         let on = s.prefs.look == look
-                        let style = v.style(ui.Style {
-                            radius: s.theme.round, border_w: 1.0, border: .Some(if on { p.accent } else { p.line })
-                            bg: .Some(if on { p.hover } else { p.surface }), hover_bg: .Some(p.hover)
-                        })
-                        v.row_ix(i, ui.Box { w: .Fixed((width - 10.0) / 2.0), h: .Fixed(48.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0), style }) { mut v =>
+                        let style = v.style(ui.Style { radius: p.corners(8.0, 10.0), bg: .Some(if on { p.tint() } else { ui.Color.clear() }), hover_bg: .Some(if on { p.tint() } else { p.hover }) })
+                        v.row_ix(i, ui.Box { w: .Fixed(half), h: .Fixed(44.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(REACH, 0.0), style }) { mut v =>
                             v.on_click(.SetLook(look))
                             v.rect(
                                 "swatch",
@@ -88,7 +100,7 @@ fn look_settings(s: State, width: f32, mut v: ui.View<Msg>) {
                                     })
                                 }
                             )
-                            line(mut v, "name", s.look_name(look), type(13.5, if on { SEMIBOLD } else { MEDIUM }, p.text))
+                            line(mut v, "name", s.look_name(look), type(14.0, MEDIUM, if on { p.accent } else { p.text }))
                             if on { icon(s, mut v, "on", "check", .Accent, 16.0) }
                         }
                     }
@@ -117,15 +129,15 @@ fn State.sound_state(s: State) -> (str, ui.Color) {
 fn speaker_settings(s: State, mut v: ui.View<Msg>) {
     let p = s.theme
     let phase = s.speaker.phase
-    v.col("speaker", ui.Box { gap: 14.0 }) { mut v =>
+    v.col("speaker", section_box(18.0)) { mut v =>
         v.row("head", ui.Box { gap: 10.0, align: .Center }) { mut v =>
             heading(s, mut v, "title", "Local Playback (Soloist)", 18.0)
             let (word, ink) = s.sound_state()
-            let style = v.style(ui.Style { corners: .Capsule, bg: .Some(ink.with_alpha(0.13)), border_w: 1.0, border: .Some(ink.with_alpha(0.35)) })
+            let style = v.style(ui.Style { corners: .Capsule, bg: .Some(p.bg.mix_srgb(ink, 0.13)), border_w: 1.0, border: .Some(p.bg.mix_srgb(ink, 0.35)) })
             v.row("state", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0), style }) { mut v => v.text("text", word, v.style(type(11.5, SEMIBOLD, ink))) }
         }
         if phase is .Failed {
-            let style = v.style(ui.Style { radius: s.theme.round, bg: .Some(p.danger.with_alpha(0.1)), border_w: 1.0, border: .Some(p.danger.with_alpha(0.35)) })
+            let style = v.style(ui.Style { radius: s.theme.round, bg: .Some(p.bg.mix_srgb(p.danger, 0.1)), border_w: 1.0, border: .Some(p.bg.mix_srgb(p.danger, 0.35)) })
             v.row("why", ui.Box { pad: ui.Insets.xy(14.0, 11.0), style }) { mut v => v.text_box("text", s.speaker.detail, .Fill, .Hug, v.style(type(13.0, REGULAR, p.text))) }
         }
         if phase is .Downloading {
@@ -143,14 +155,14 @@ fn speaker_settings(s: State, mut v: ui.View<Msg>) {
             }
         }
         if s.build.version.len() > 0 {
-            v.row("build", ui.Box { h: .Fixed(32.0), gap: 10.0, align: .Center }) { mut v =>
+            v.row("build", ui.Box { h: .Fixed(34.0), gap: 10.0, align: .Center }) { mut v =>
                 v.text("version", "Spotify Soloist v${s.build.version}", v.style(type(13.0, MEDIUM, p.text)))
                 let days = s.build.days
                 line(
                     mut v, "days", if days == 0 { "This build has expired" } else { "${counted(days, "day", "days")} remaining" },
                     type(12.5, REGULAR, if days == 0 { p.danger } else if s.expiring() { p.warning } else { p.secondary })
                 )
-                if !(phase is .Downloading | .Starting) { outline(s, mut v, "Update Build", false, .UpdateSound) }
+                if !(phase is .Downloading | .Starting) { button(s, mut v, "Update Build", "", false, .UpdateSound) }
             }
         }
         if phase is .Pairing { pairing_steps(s, mut v) }
@@ -158,9 +170,9 @@ fn speaker_settings(s: State, mut v: ui.View<Msg>) {
         v.row("actions", ui.Box { gap: 10.0 }) { mut v =>
             if phase is .Off { filled(s, mut v, "Turn On", .SetUpSound) }
             if phase is .Ready && !s.speaker.active { filled(s, mut v, "Play Here", .Activate) }
-            if phase is .Ready { outline(s, mut v, "Re-pair", false, .PairAgain) }
-            if phase is .Off | .Ready | .Pairing { outline(s, mut v, if s.new_key { "Keep Key" } else { "Change Key" }, false, .ChangeKey) }
-            if phase is .Pairing | .Ready | .Failed { outline(s, mut v, "Turn Off", true, .StopSound) }
+            if phase is .Ready { button(s, mut v, "Re-pair", "", false, .PairAgain) }
+            if phase is .Off | .Ready | .Pairing { button(s, mut v, if s.new_key { "Keep Key" } else { "Change Key" }, "", false, .ChangeKey) }
+            if phase is .Pairing | .Ready | .Failed { button(s, mut v, "Turn Off", "", true, .StopSound) }
         }
     }
 }
@@ -196,7 +208,7 @@ fn key_form(s: State, mut v: ui.View<Msg>) {
                 line(mut v, "dots", if typed > 0 { "•".repeat(up_to(typed, 40)) } else { "Soloist API key" }, type(13.0, REGULAR, if typed > 0 { p.text } else { p.muted }))
             }
         }
-        outline(s, mut v, "Spotify Dashboard", false, .GetKey)
+        button(s, mut v, "Spotify Dashboard", "", false, .GetKey)
         filled(s, mut v, if s.speaker.phase is .Failed && typed == 0 { "Try Again" } else { "Set Up" }, .SetUpSound)
     }
 }
@@ -206,8 +218,8 @@ fn filled(s: State, mut v: ui.View<Msg>, label: str, move msg: Msg) {
     v.row(
         label,
         ui.Box {
-            w: .Hug, h: .Fixed(32.0), align: .Center, pad: ui.Insets.xy(16.0, 0.0)
-            style: v.style(ui.Style { radius: s.theme.round, bg: .Some(p.accent), hover_bg: .Some(p.accent_hover) })
+            w: .Hug, h: .Fixed(34.0), align: .Center, pad: ui.Insets.xy(16.0, 0.0)
+            style: v.style(ui.Style { radius: p.corners(8.0, 18.0), bg: .Some(p.accent), hover_bg: .Some(p.accent_hover) })
         }
     ) { mut v =>
         v.on_click(move msg)
@@ -231,20 +243,20 @@ const KEYS: [(str, str); 19] = [
 fn keyboard_settings(s: State, width: f32, mut v: ui.View<Msg>) {
     let p = s.theme
     let half = (KEYS.len + 1) / 2
-    v.col("keyboard", ui.Box { gap: 14.0 }) { mut v =>
+    v.col("keyboard", section_box(12.0)) { mut v =>
         heading(s, mut v, "title", "Keyboard Shortcuts", 18.0)
-        v.row("columns", ui.Box { gap: 36.0 }) { mut v =>
+        v.row("columns", ui.Box { gap: 40.0 }) { mut v =>
             for side in 0..2u64 {
-                v.col_ix(side, ui.Box { w: .Fixed((width - 36.0) / 2.0) }) { mut v =>
+                v.col_ix(side, ui.Box { w: .Fixed((width - 40.0) / 2.0) }) { mut v =>
                     for i in side * half..std.num.min<u64>((side + 1) * half, KEYS.len) {
                         let (what, keys) = KEYS[i]
-                        v.row_ix(i, ui.Box { h: .Fixed(36.0), gap: 5.0, align: .Center }) { mut v =>
+                        v.row_ix(i, ui.Box { h: .Fixed(39.0), gap: 5.0, align: .Center }) { mut v =>
                             line(mut v, "what", what, s.plain(13.0))
                             let parts = std.text.split_views(keys, " ")
                             for n in 0..parts.len() {
                                 let key = parts[n]
                                 if key == "or" { v.text("k${n}", "or", v.style(type(11.5, REGULAR, p.muted))) } else {
-                                    let cap = v.style(ui.Style { radius: 5.0, bg: .Some(p.surface), border_w: 1.0, border: .Some(p.track) })
+                                    let cap = v.style(ui.Style { radius: p.corners(4.0, 5.0), bg: .Some(p.hover), border_w: 1.0, border: .Some(p.track) })
                                     v.row(
                                         "k${n}",
                                         ui.Box {
@@ -255,6 +267,7 @@ fn keyboard_settings(s: State, width: f32, mut v: ui.View<Msg>) {
                                 }
                             }
                         }
+                        rule(s, mut v, "line${i}")
                     }
                 }
             }

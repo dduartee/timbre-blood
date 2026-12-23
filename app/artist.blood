@@ -309,8 +309,8 @@ fn artist_about(s: State, artist: Card, mut v: ui.View<Msg>) {
         }
         if a.genres.len() > 0 { pills(s, mut v, "genres", a.genres.view_of(), width) { name => .Genre(name.clone()) } }
         v.row("links", ui.Box { gap: 10.0 }) { mut v =>
-            for (name, url) in a.links { outline(s, mut v, name, false, .OpenLink(url.clone())) }
-            outline(s, mut v, "Open in ${site(artist.uri())}", false, .OpenLink(web_link(artist.uri())))
+            for (name, url) in a.links { button(s, mut v, name, "external", false, .OpenLink(url.clone())) }
+            button(s, mut v, "Open in ${site(artist.uri())}", "external", false, .OpenLink(web_link(artist.uri())))
         }
     }
 }
