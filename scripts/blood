@@ -3,4 +3,6 @@
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root" || exit 1
 export BLOOD_CC="$root/scripts/cc"
+# Blood's packages come from the copy with our patches.
+export BLOOD_PKG_OFFICIAL_REPO="$root/vendor/blood"
 exec "$HOME/.blood/toolchains/v0.0.25/blood" "$@"

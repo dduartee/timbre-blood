@@ -78,7 +78,11 @@ scripts/blood test app
 scripts/blood build --dev timbre.main -o bin/timbre-blood && bin/timbre-blood
 ```
 
-`app` is the app, `shots` draws its screens without a window, and `patches` are the fixes `scripts/setup` makes to Blood.
+`app` is the app, `shots` draws its screens without a window, and `patches` are the changes `scripts/setup` makes to Blood.
+
+Use `scripts/blood` rather than `blood`: it fetches Blood's packages from the patched copy in `vendor/blood`. `.zed/settings.json` makes Zed do the same; set up another editor to start `scripts/blood lsp`.
+
+After changing a patch, run `scripts/setup update` and commit `package.lock`, which names the patched copy.
 
 To save pictures of the screens, filled with sample music:
 
@@ -104,7 +108,7 @@ bin/shots /tmp/shots              # without an account; add `connected`, `playin
 - A press goes to the topmost box that can be clicked or dragged, never to one around it, and `on_drag` takes the click from `on_click` on the same box; `drag_or_click` tells the two apart.
 - Every message draws the whole window again, and no public call wakes the window from another task. So it sleeps until something is due (`State.next_due`), and `app/wake.blood` wakes it when a worker has something to show.
 - GPU memory is taken in blocks of 64 and then 128 MB, so covers are kept only for what is near the screen (`State.ask_covers`), at 320 pixels unless they are shown large.
-- The language server loads every package in `workspace.blood`, so only those the app needs are listed. Add a Blood package there before using it.
+- A package that is fetched can only include headers of its own or the system's, so `scripts/setup` copies wgpu's into `ui`.
 - There is no D-Bus package, tray or media key support, so `app/bus.blood` speaks D-Bus itself and `app/desktop.blood` builds the rest on it.
 - Colour emoji are left out of text on Linux, showing as empty boxes; `patches/` draws them from the system's emoji font.
 - The window shows an arrow unless told otherwise, so `cursor_at` in `app/view.blood` picks the cursor.

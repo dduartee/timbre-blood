@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Fetches everything the build needs into ~/.blood (compiler) and ./vendor.
-# Safe to run again: finished steps are skipped.
+# Safe to run again: finished steps are skipped. After a change to a patch, run `scripts/setup update`.
 set -euo pipefail
+export LC_ALL=C # the same order of files everywhere
 cd "$(dirname "$0")/.."
 
 BLOOD_VERSION=0.0.25
@@ -9,26 +10,6 @@ WGPU_VERSION=v29.0.1.1
 WGPU_SHA256=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
 
 mkdir -p vendor
-
-# A copy of another version is fetched again.
-if [[ -d vendor/blood && $(git -C vendor/blood describe --tags --exact-match 2>/dev/null) != "v$BLOOD_VERSION" ]]; then
-    rm -rf vendor/blood
-fi
-
-if [[ ! -d vendor/blood ]]; then
-    git -c advice.detachedHead=false clone --quiet --depth 1 --branch "v$BLOOD_VERSION" \
-        https://github.com/anomalyco/blood vendor/blood.tmp
-    for patch in patches/*.patch; do
-        [[ -e $patch ]] && git -C vendor/blood.tmp apply "$PWD/$patch"
-    done
-    # Batch paths start at the workspace root, which is this project here.
-    find vendor/blood.tmp/pkg -name package.blood -exec sed -i 's|"pkg/|"vendor/blood/pkg/|g' {} +
-    mv vendor/blood.tmp vendor/blood
-fi
-
-if [[ ! -x ~/.blood/toolchains/v$BLOOD_VERSION/blood ]]; then
-    sh vendor/blood/tools/install/install.sh --version "$BLOOD_VERSION"
-fi
 
 if [[ ! -d vendor/wgpu ]]; then
     zip=$(mktemp --suffix=.zip)
@@ -38,3 +19,27 @@ if [[ ! -d vendor/wgpu ]]; then
     echo "$WGPU_SHA256  $zip" | sha256sum --check --quiet
     unzip -q "$zip" -d vendor/wgpu
 fi
+
+# Blood's packages are fetched from this copy (see scripts/blood), so the patches are a commit. Its
+# hash is in package.lock, so nothing in it may depend on the computer or the time.
+patched="Blood $BLOOD_VERSION with patches $(cat patches/*.patch | sha256sum | cut -c 1-16)"
+if [[ $(git -C vendor/blood log -1 --format=%s 2>/dev/null) != "$patched" ]]; then
+    rm -rf vendor/blood vendor/blood.tmp
+    git -c advice.detachedHead=false clone --quiet --depth 1 --branch "v$BLOOD_VERSION" \
+        https://github.com/anomalyco/blood vendor/blood.tmp
+    git -C vendor/blood.tmp apply "$PWD"/patches/*.patch
+    # A fetched package can only include headers of its own.
+    cp -r vendor/wgpu/include/webgpu vendor/blood.tmp/pkg/ui/linux/third_party/
+    git -C vendor/blood.tmp add --all --force
+    GIT_AUTHOR_DATE='2026-01-01T00:00:00Z' GIT_COMMITTER_DATE='2026-01-01T00:00:00Z' \
+        git -C vendor/blood.tmp -c user.name=timbre-blood -c user.email=timbre-blood@localhost \
+        -c commit.gpgSign=false -c core.hooksPath=/dev/null commit --quiet --message "$patched"
+    git -C vendor/blood.tmp -c tag.gpgSign=false tag --force "v$BLOOD_VERSION" > /dev/null
+    mv vendor/blood.tmp vendor/blood
+fi
+
+if [[ ! -x ~/.blood/toolchains/v$BLOOD_VERSION/blood ]]; then
+    sh vendor/blood/tools/install/install.sh --version "$BLOOD_VERSION"
+fi
+
+scripts/blood pkg "${1:-fetch}"

@@ -3,17 +3,17 @@ Package {
     name: "timbre"
     entry: "timbre.main"
     deps: [
-        Dep { name: "ui", allow_ffi: true }
-        Dep { name: "ui.app", allow_ffi: true }
-        Dep { name: "ui.tokens" }
-        Dep { name: "color" }
-        Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Dep { name: "http.tls", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Dep { name: "image" }
-        Dep { name: "motion" }
-        Dep { name: "svg" }
-        Dep { name: "tar" }
-        Dep { name: "toml" }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "color", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http.tls", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "motion", source: .Blood }
+        Dep { name: "svg", source: .Blood }
+        Dep { name: "tar", source: .Blood }
+        Dep { name: "toml", source: .Blood }
     ]
     // `app/wake.blood` wakes the window from another task.
     ffi: Ffi { symbols: ["blood_ui_post_event"] }

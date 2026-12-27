@@ -3,4 +3,4 @@
 # is where the vendored wgpu-native gets added.
 root=$(cd "$(dirname "$0")/.." && pwd)
 exec clang -DUI_LINUX_HAS_WGPU=1 -Wno-unused-command-line-argument \
-    -I"$root/vendor/wgpu/include" -L"$root/vendor/wgpu/lib" -Wl,-rpath,'$ORIGIN/../lib' -Wl,-rpath,"$root/vendor/wgpu/lib" "$@"
+    -L"$root/vendor/wgpu/lib" -Wl,-rpath,'$ORIGIN/../lib' -Wl,-rpath,"$root/vendor/wgpu/lib" "$@"

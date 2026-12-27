@@ -1,0 +1,5 @@
+{
+  "lsp": {
+    "blood": { "binary": { "path": "/bin/sh", "arguments": ["scripts/blood", "lsp"] } }
+  }
+}
