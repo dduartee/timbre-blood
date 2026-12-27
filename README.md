@@ -80,7 +80,7 @@ scripts/blood build --dev timbre.main -o bin/timbre-blood && bin/timbre-blood
 
 `app` is the app, `shots` draws its screens without a window, and `patches` are the changes `scripts/setup` makes to Blood.
 
-Use `scripts/blood` rather than `blood`: it fetches Blood's packages from the patched copy in `vendor/blood`. `.zed/settings.json` makes Zed do the same; set up another editor to start `scripts/blood lsp`.
+Use `scripts/blood` rather than `blood`: it fetches Blood's packages from the patched copy in `vendor/blood`. `.zed/settings.json` makes Zed do the same; set up another editor to start `scripts/blood lsp`. It also keeps the build cache in `~/.cache/blood` under 4 GB, unless `BLOOD_CACHE_MAX_GB` says otherwise.
 
 After changing a patch, run `scripts/setup update` and commit `package.lock`, which names the patched copy.
 
