@@ -42,65 +42,6 @@ pub fn read_drawing(source: [u8]) -> Option<Pixels> {
     .Some(Pixels { w: drawn.width, h: drawn.height, rgba: move drawn.pixels })
 }
 
-/// How a browse tile's picture lies in it, in points, as in the Go app. `SLEEVE_BOX` is the square
-/// that holds it with its shadow.
-pub const SLEEVE_BOX: f32 = 144.0
-const SLEEVE: f32 = 80.0
-const SLEEVE_ROUND: f32 = 5.0
-const SLEEVE_TILT: f32 = 22.0
-const SLEEVE_PX: u64 = 288
-
-/// `art` as a tilted record sleeve with a shadow. Blood can't turn a picture as it draws one.
-pub fn Pixels.sleeve(art: Pixels) -> Pixels {
-    let out: Vec<u8> = Vec.with_capacity<u8>(SLEEVE_PX * SLEEVE_PX * 4)
-    let step = SLEEVE_BOX / SLEEVE_PX.to_f32()
-    let turn = SLEEVE_TILT * std.f32.PI / 180.0
-    let (sin, cos) = (std.f32.sin(turn), std.f32.cos(turn))
-    let half = SLEEVE / 2.0
-    let side = std.num.min<u64>(art.w, art.h)
-    let (left, top) = ((art.w - side) / 2, (art.h - side) / 2)
-    for y in 0..SLEEVE_PX {
-        for x in 0..SLEEVE_PX {
-            // Each pixel is the mean of nine points, which smooths the edges and the picture.
-            let sum = [0.0f32; 3]
-            let hits: f32 = 0.0
-            for i in 0..9u64 {
-                let dx = (x.to_f32() + ((i % 3).to_f32() + 0.5) / 3.0) * step - SLEEVE_BOX / 2.0
-                let dy = (y.to_f32() + ((i / 3).to_f32() + 0.5) / 3.0) * step - SLEEVE_BOX / 2.0
-                let (u, v) = (dx * cos + dy * sin, dy * cos - dx * sin)
-                if !on_sleeve(u, v) { continue }
-                let col = left + std.num.min<u64>(((u + half) / SLEEVE * side.to_f32()).to_u64(), side - 1)
-                let row = top + std.num.min<u64>(((v + half) / SLEEVE * side.to_f32()).to_u64(), side - 1)
-                let at = (row * art.w + col) * 4
-                for c in 0..3u64 { sum[c] = sum[c] + art.rgba[at + c].to_f32() }
-                hits += 1.0
-            }
-            let cover = hits / 9.0
-            let (dx, dy) = ((x.to_f32() + 0.5) * step - SLEEVE_BOX / 2.0, (y.to_f32() + 0.5) * step - SLEEVE_BOX / 2.0)
-            let alpha = cover + (1.0 - cover) * 0.38 * shade(dx * cos + dy * sin + 2.0) * shade(dy * cos - dx * sin - 4.0)
-            // The shadow is black, so it only darkens where both show.
-            for c in 0..3u64 { out.push(if hits > 0.0 { (sum[c] / hits * cover / alpha + 0.5).to_u8() } else { 0 }) }
-            out.push((alpha * 255.0 + 0.5).to_u8())
-        }
-    }
-    Pixels { w: SLEEVE_PX, h: SLEEVE_PX, rgba: move out }
-}
-
-/// Whether a point, from the sleeve's middle and along its sides, is on it.
-fn on_sleeve(u: f32, v: f32) -> bool {
-    let (x, y) = (std.f32.abs(u) - SLEEVE / 2.0, std.f32.abs(v) - SLEEVE / 2.0)
-    if x > 0.0 || y > 0.0 { return false }
-    if x < 0.0 - SLEEVE_ROUND || y < 0.0 - SLEEVE_ROUND { return true }
-    std.f32.hypot(x + SLEEVE_ROUND, y + SLEEVE_ROUND) <= SLEEVE_ROUND
-}
-
-/// How dark the shadow is `t` points from its middle, going across.
-fn shade(t: f32) -> f32 {
-    let blur: f32 = 14.0
-    let x = clamp((SLEEVE / 2.0 + blur - std.f32.abs(t)) / (2.0 * blur), 0.0, 1.0)
-    x * x * (3.0 - 2.0 * x)
-}
-
 /// Decodes a picture, making it no more than `most` pixels wide.
 pub fn read_cover(bytes: [u8], most: u64) -> Option<Pixels> {
     let img = try { image.decode(bytes, image.Caps.default())? } catch { _ => return .None }

@@ -76,7 +76,7 @@ fn artist_hero(s: State, artist: Card, mut v: ui.View<Msg>) {
         }
         v.row("bar", ui.Box { h: .Fill, gap: 20.0, align: .End, pad: ui.Insets { left: INSET, right: INSET, bottom: 20.0 } }) { mut v =>
             v.col("names", ui.Box { gap: 2.0 }) { mut v =>
-                line(mut v, "name", artist.title, type(44.0, BOLD, white))
+                line(mut v, "name", artist.title, title(44.0, white))
             }
             v.row("actions", ui.Box { w: .Hug, gap: 10.0, align: .Center }) { mut v =>
                 play_button(s, mut v, "play", 44.0, 18.0, s.plays(artist), true, .PlayOpen)
@@ -158,7 +158,7 @@ fn artist_home(s: State, artist: Card, mut v: ui.View<Msg>) {
                     }
                     if about is .Some(a) {
                         let bio = if a.bio.len() > 0 { a.bio } else { a.summary }
-                        if bio.len() > 0 { v.text_box("bio", snippet(bio, 155), .Fill, .Hug, v.style(s.plain(13.0))) }
+                        if bio.len() > 0 { v.text_box("bio", snippet(bio, 155), .Fill, .Hug, v.style(leaded(s.plain(13.0), 1.55))) }
                         if a.genres.len() > 0 { pills(s, mut v, "genres", a.genres[0..up_to(a.genres.len(), 6)], 272.0) { name => .Genre(name.clone()) } }
                     }
                 }
@@ -287,10 +287,10 @@ fn artist_about(s: State, artist: Card, mut v: ui.View<Msg>) {
     v.scroll(s.page_key(), page_box(24.0, 28.0)) { mut v =>
         v.col("bio", ui.Box { w: .Fixed(width), gap: 14.0 }) { mut v =>
             heading(s, mut v, "title", "About ${artist.title}", 18.0)
-            if a.summary.len() > 0 { v.text_box("summary", a.summary, .Fill, .Hug, v.style(type(14.0, MEDIUM, p.text))) }
+            if a.summary.len() > 0 { v.text_box("summary", a.summary, .Fill, .Hug, v.style(leaded(type(14.0, MEDIUM, p.text), 1.4))) }
             if a.bio.len() == 0 { v.text_box("none", "No biography available for this artist.", .Fill, .Hug, v.style(s.plain(14.0))) }
             let parts = [text.trim().clone() for text in std.text.split_views(a.bio, "\n")]
-            for i in 0..parts.len() { if parts[i].len() > 0 { v.text_box("p${i}", parts[i], .Fill, .Hug, v.style(s.plain(14.0))) } }
+            for i in 0..parts.len() { if parts[i].len() > 0 { v.text_box("p${i}", parts[i], .Fill, .Hug, v.style(leaded(s.plain(14.0), 1.65))) } }
         }
         let facts: Vec<(str, str)> = []
         for (name, value) in [

@@ -56,8 +56,6 @@ fn first_tab(c: Category) -> u64 { if c.kinds == "album" { 3 } else { 0 } }
 /// Spotify had none.
 @derive(std.Json) pub struct TileCover { id: str, cover: str, day: u64 }
 
-/// What a tile's cover is called among the covers: it is drawn tilted.
-pub const SLEEVED: str = "sleeve:"
 /// How many days a tile keeps its cover.
 const TILE_DAYS: u64 = 7
 /// How long to wait between two tiles, and after one that failed, so as not to ask Spotify too often.
@@ -75,7 +73,7 @@ pub fn Found.covers(f: Found) -> Vec<str> {
 
 /// What the tile of `c` shows: a cover once there is one, and a drawing until then.
 fn State.tile_art(s: State, c: Category) -> str {
-    for t in s.tiles { if t.id == c.id && s.covers.contains("${SLEEVED}${t.cover}") { return "${SLEEVED}${t.cover}" } }
+    for t in s.tiles { if t.id == c.id && s.covers.contains(t.cover) { return t.cover.clone() } }
     "browse:${c.id}"
 }
 

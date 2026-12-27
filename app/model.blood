@@ -779,7 +779,7 @@ priv fn State.ask_covers(mut s: State) {
         songs_art(mut urls, found.tracks)
         for cards in [found.artists.view_of(), found.albums.view_of(), found.playlists.view_of()] { cards_art(mut urls, cards) }
         if s.place is .Search && s.query.trim().len() == 0 {
-            for t in s.tiles { if t.cover.len() > 0 { urls.push("${SLEEVED}${t.cover}") } }
+            for t in s.tiles { if t.cover.len() > 0 { urls.push(t.cover.clone()) } }
             for c in BROWSE { urls.push(s.tile_art(c)) }
         }
     }

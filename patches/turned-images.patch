@@ -1,0 +1,164 @@
+diff --git c/pkg/ui/gpu/abi.blood i/pkg/ui/gpu/abi.blood
+index 19831d6..10d0527 100644
+--- c/pkg/ui/gpu/abi.blood
++++ i/pkg/ui/gpu/abi.blood
+@@ -167,6 +167,11 @@ pub const QUAD_DRAW_BAND_SHIFT: u32 = 8u32
+ pub const QUAD_DRAW_BAND_MASK: u32 = 0xFF00u32
+ pub const IMAGE_DRAW_BAND_SHIFT: u32 = 8u32
+ pub const IMAGE_DRAW_BAND_MASK: u32 = 0xFF00u32
++/// `uv` holds how the whole image is turned about its middle: radians, corner radius, shadow blur
++/// and how far the shadow lies below it.
++pub const IMAGE_TURNED: u32 = 64u32
++/// Draws the shadow of a turned image, in `tint`, instead of the image.
++pub const IMAGE_SHADOW: u32 = 128u32
+ /// Bits 8..15 in `TriInst.meta[1]` and `StrokeInst.meta[2]`: ascending draw band (`0..=255`).
+ pub const TRI_BAND_SHIFT: u32 = 8u32
+ pub const TRI_BAND_MASK: u32 = 0xFF00u32
+@@ -1188,6 +1193,13 @@ pub fn ImageInst.tinted(im: ui.engine.ImageInst, tint: ui.Color, alpha: f32) ->
+     ui.engine.ImageInst { tint: half4(tint.r * a, tint.g * a, tint.b * a, a), ..im }
+ }
+ 
++/// `im` turned as `st` says, with its rounded corners.
++@budget(max_heap_allocs: 0)
++fn ImageInst.turned(im: ui.engine.ImageInst, st: ui.Style) -> ui.engine.ImageInst {
++    let uv = std.simd.f32x4.from_array([st.rotation * std.f32.PI / 180.0, ui.nonneg_f32(st.radius), ui.nonneg_f32(st.shadow_blur), st.shadow_dy])
++    ui.engine.ImageInst { uv, flags: im.flags | ui.engine.IMAGE_TURNED, ..im }
++}
++
+ /// Routes `im`'s clip through `FrameBuffers.clips[clip_ix]` (supporting rounded corners).
+ /// `NO_CLIP` clears the index bit and leaves `im.clip` inline; out-of-range indices fail closed.
+ @budget(max_heap_allocs: 0)
+diff --git c/pkg/ui/gpu/encode.blood i/pkg/ui/gpu/encode.blood
+index 6a99fbf..3014195 100644
+--- c/pkg/ui/gpu/encode.blood
++++ i/pkg/ui/gpu/encode.blood
+@@ -831,6 +831,11 @@ priv fn emit_tris_before(shown: ui.engine.Shown, limit_node: u64, mut bands: Dra
+     }
+ }
+ 
++/// Whether an image in node `i` is drawn turned. Android turns the whole card instead.
++@inline
++@budget(max_heap_allocs: 0)
++fn Shown.turns_image(shown: ui.engine.Shown, i: u64) -> bool { shown.style[i].rotation != 0.0 && !shown.rotation_supported }
++
+ @inline
+ @budget(max_heap_allocs: 0)
+ priv fn emit_images_before(decl: ui.engine.Decl, shown: ui.engine.Shown, limit_node: u64,
+@@ -844,12 +849,15 @@ priv fn emit_images_before(decl: ui.engine.Decl, shown: ui.engine.Shown, limit_n
+         bands.img_cur += 1u64
+         if node < n && !im.image.is_none() {
+             let clip = safe_clip(shown.clip[node])
+-            if touches_clip(shown.presented[node], clip, 0.0) {
+-                let at = shown.presented[node]
++            let at = shown.presented[node]
++            // A turned image's corners and shadow leave its box.
++            let turned = shown.turns_image(node)
++            let reach = if turned { at.inset(-0.21 * (at.w + at.h) - quad_reach(shown.style[node], false)) } else { at }
++            if touches_clip(reach, clip, 0.0) {
+                 let alpha = shown.alpha[node]
+                 let overlay = shown.style[node].overlay
+                 let band: u32 = if at.w > 0.0 && at.h > 0.0 && alpha > 0.0 {
+-                    band_place_rect(mut bands, overlay, RANK_IMAGE, at, clip)
++                    band_place_rect(mut bands, overlay, RANK_IMAGE, reach, clip)
+                 } else {
+                     band_current(bands, overlay)
+                 }
+@@ -857,6 +865,15 @@ priv fn emit_images_before(decl: ui.engine.Decl, shown: ui.engine.Shown, limit_n
+                 let flags: u32 = (if overlay { ui.engine.QUAD_OVERLAY } else { 0u32 })
+                     | (band << ui.engine.IMAGE_DRAW_BAND_SHIFT)
+                 let inst = ui.engine.image_inst(at, clip, im.image, flags, alpha).tinted(im.tint, alpha)
++                if turned {
++                    let st = shown.style[node]
++                    if has_visible_shadow(st, alpha) {
++                        let shadow = ui.engine.image_inst(at, clip, im.image, flags | ui.engine.IMAGE_SHADOW, 1.0)
++                            .tinted(ui.Color { r: 0.0, g: 0.0, b: 0.0, a: ui.clamp01(st.shadow_alpha) }, alpha)
++                        fb.images.push(apply_image_clip(shadow.turned(st), clip, shown.clip_radii_at(node), mut fb))
++                    }
++                    inst = inst.turned(st)
++                }
+                 fb.images.push(apply_image_clip(inst, clip, shown.clip_radii_at(node), mut fb))
+             }
+         }
+@@ -940,7 +957,7 @@ priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_
+     let is_glass = is_glass_style(shown.style[i])
+     let vibrancy = shown.style[i].vibrancy
+     let border_w = ui.nonneg_f32(shown.style[i].border_w)
+-    let shadow_alpha = ui.clamp01(ui.nonneg_f32(shown.style[i].shadow_alpha))
++    let shadow_alpha = if shown.turns_image(i) { 0.0 } else { ui.clamp01(ui.nonneg_f32(shown.style[i].shadow_alpha)) }
+     let draw_focus = focus
+     let has_body = true
+     let fill = clear
+diff --git c/pkg/ui/linux/shaders.wgsl.inc i/pkg/ui/linux/shaders.wgsl.inc
+index e1321fa..c181323 100644
+--- c/pkg/ui/linux/shaders.wgsl.inc
++++ i/pkg/ui/linux/shaders.wgsl.inc
+@@ -787,9 +787,19 @@ fn image_vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32)
+     let m = images[iid];
+     let o = unit_quad(vid);
+     var out: ImageVOut;
+-    out.pt = m.rect.xy + o * m.rect.zw;
++    if ((m.flags & 64u) != 0u) {
++        // Turned about its middle. The quad has room for the shadow and smooth edges.
++        let pad = vec2<f32>(m.uv.z * 1.5 + abs(m.uv.w) + 2.0);
++        let q = (o - 0.5) * (m.rect.zw + 2.0 * pad);
++        let c = cos(m.uv.x);
++        let s = sin(m.uv.x);
++        out.pt = m.rect.xy + m.rect.zw * 0.5 + vec2<f32>(q.x * c - q.y * s, q.x * s + q.y * c);
++        out.uv = q / m.rect.zw + 0.5;
++    } else {
++        out.pt = m.rect.xy + o * m.rect.zw;
++        out.uv = mix(m.uv.xy, m.uv.zw, o);
++    }
+     out.pos = to_ndc(out.pt);
+-    out.uv = mix(m.uv.xy, m.uv.zw, o);
+     out.iid = iid;
+     return out;
+ }
+@@ -807,7 +817,19 @@ fn image_fs(in: ImageVOut) -> @location(0) vec4<f32> {
+     } else if (clipped(m.clip, in.pt)) {
+         discard;
+     }
+-    let c = textureSampleLevel(image_tex, image_samp, in.uv, 0.0);
++    var uv = in.uv;
++    if ((m.flags & 64u) != 0u) {
++        let q = (in.uv - 0.5) * m.rect.zw;
++        // An image of another shape is cut to fit.
++        let dim = vec2<f32>(textureDimensions(image_tex)) * m.rect.wz;
++        uv = 0.5 + (in.uv - 0.5) * min(vec2<f32>(dim.y / dim.x, dim.x / dim.y), vec2<f32>(1.0));
++        let half_sz = m.rect.zw * 0.5;
++        if ((m.flags & 128u) != 0u) {
++            return f16x4(m.tint) * shadow_rounded_box(q - vec2<f32>(0.0, m.uv.w), half_sz, m.uv.y, m.uv.z, false) * clip_cov;
++        }
++        clip_cov *= clamp(0.5 - sdf_rrect(q, half_sz, m.uv.y, false) * u.scale, 0.0, 1.0);
++    }
++    let c = textureSampleLevel(image_tex, image_samp, uv, 0.0);
+     let out_col = vec4<f32>(c.rgb * c.a, c.a) * f16x4(m.tint) * clip_cov;
+     if (out_col.a <= 0.0005) { discard; }
+     return out_col;
+diff --git c/pkg/ui/routing/projection.blood i/pkg/ui/routing/projection.blood
+index 6a17554..c0afbfb 100644
+--- c/pkg/ui/routing/projection.blood
++++ i/pkg/ui/routing/projection.blood
+@@ -638,7 +638,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
+             shown.rotation_from = i
+             shown.rotation_end = decl.end[i].to_u64()
+             shown.style[i].rotation = angle
+-        } else {
++        } else if shown.rotation_supported {
+             shown.style[i].rotation = 0.0
+         }
+         let local = shown.style[i].scale
+diff --git c/pkg/ui/slab/slab.blood i/pkg/ui/slab/slab.blood
+index 92c5483..ecfe4f2 100644
+--- c/pkg/ui/slab/slab.blood
++++ i/pkg/ui/slab/slab.blood
+@@ -405,7 +405,8 @@ pub struct Style {
+     /// Uniform presentation scale for this node and its children. Layout stays at natural size.
+     /// The anchor is a fraction of the node's bounds, measured from the physical top left.
+     scale: f32 = 1.0
+-    /// Clockwise degrees about anchor_x/y. Android caches the active card during rotation.
++    /// Clockwise degrees about anchor_x/y. Android caches the active card during rotation. Linux
++    /// turns images only, about their middle, cut to fit, with their `radius` and shadow.
+     rotation: f32 = 0.0
+     anchor_x: f32 = 0.5
+     anchor_y: f32 = 0.5

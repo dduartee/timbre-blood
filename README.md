@@ -102,11 +102,11 @@ bin/shots /tmp/shots              # without an account; add `connected`, `playin
 - `on_click` goes first inside a container's block, `on_input` right after it.
 - A window holds 256 images; `patches/` makes that 1024, and old covers are let go.
 - Images can't be tinted, though the GPU already can; `patches/` adds `View.image_tinted`, so each icon is uploaded once, in white, and changing colors uploads nothing.
-- Images can't be drawn at an angle, so the covers on the browse tiles are tilted as they are decoded (`Pixels.sleeve` in `app/art.blood`).
+- `Style.rotation` only works on Android. `patches/` makes it turn images on Linux, with their corners and shadow, for the covers on the browse tiles.
 - `std.url.push_query` leaves out the `&` between fields.
-- Text has no letter spacing or line height, and images ignore their own corner radius.
+- `Font.letter_spacing` and `Font.line_height` only work on Android; `patches/` adds them to Linux. Images that aren't turned ignore their own corner radius.
 - A press goes to the topmost box that can be clicked or dragged, never to one around it, and `on_drag` takes the click from `on_click` on the same box; `drag_or_click` tells the two apart.
-- Every message draws the whole window again, and no public call wakes the window from another task. So it sleeps until something is due (`State.next_due`), and `app/wake.blood` wakes it when a worker has something to show.
+- Every message draws the whole window again. That takes about 0.6 ms of processor time and happens about 10 times a second while music plays, so nothing is done about it. No public call wakes the window from another task. So it sleeps until something is due (`State.next_due`), and `app/wake.blood` wakes it when a worker has something to show.
 - GPU memory is taken in blocks of 64 and then 128 MB, so covers are kept only for what is near the screen (`State.ask_covers`), at 320 pixels unless they are shown large.
 - A package that is fetched can only include headers of its own or the system's, so `scripts/setup` copies wgpu's into `ui`.
 - There is no D-Bus package, tray or media key support, so `app/bus.blood` speaks D-Bus itself and `app/desktop.blood` builds the rest on it.

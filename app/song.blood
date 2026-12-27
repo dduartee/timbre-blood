@@ -266,30 +266,46 @@ fn rail(s: State, mut v: ui.View<Msg>) {
 fn plain_lyrics(s: State, lines: Vec<str>, width: f32, view: f32, mut v: ui.View<Msg>) {
     let p = s.theme
     let size = s.prefs.lyric_size
-    let (heights, tall) = line_heights(mut v, lines.view_of(), size, MEDIUM, 6.0, width)
+    let style = leaded(spaced(type(size, MEDIUM, p.text.with_alpha(0.92)), -0.15), 1.42)
+    let (heights, tall) = line_heights(mut v, lines.view_of(), style.font, 6.0, width)
     let most = std.num.max<f32>(tall + 92.0 - view, 0.0)
     let offset = v.spring("plain-at", clamp(s.pane, 0.0, most), motion.SNAP)
     v.list("plain", ui.Box { h: .Fill }, ui.ListAt { first: 0, end: lines.len() + 1, anchor: 0, top: 0.0 - offset, sticky: .None, count: lines.len() + 1 }) { mut v =>
         v.row("title", ui.Box { h: .Fixed(52.0), pad: ui.Insets { top: 24.0 } }) { mut v => line(mut v, "text", "Unsynced lyrics", type(12.5, MEDIUM, p.muted)) }
         for i in 0..lines.len() {
-            v.col_ix(i, ui.Box { h: .Fixed(heights[i]) }) { mut v => v.text_box("text", lines[i], .Fixed(width), .Fixed(heights[i]), v.style(type(size, MEDIUM, p.text.with_alpha(0.92)))) }
+            v.col_ix(i, ui.Box { h: .Fixed(heights[i]) }) { mut v => v.text_box("text", lines[i], .Fixed(width), .Fixed(heights[i]), v.style(style)) }
         }
     }
     v.on_input { move e => roll(e, most) }
 }
 
 /// How tall each line is once it wraps in `width`, and all of them together.
-fn line_heights(mut v: ui.View<Msg>, lines: [str], size: f32, face: u8, gap: f32, width: f32) -> (Vec<f32>, f32) {
-    let font = ui.Font.sized(size, face)
+fn line_heights(mut v: ui.View<Msg>, lines: [str], font: ui.Font, gap: f32, width: f32) -> (Vec<f32>, f32) {
     let heights: Vec<f32> = []
     let y: f32 = 0.0
     for text in lines {
-        let rows = (v.measure_text(text, font) / width).to_u64() + 1
-        let height = rows.to_f32() * size * 1.38 + gap
+        let height = rows_of(mut v, text, font, width).to_f32() * font.line_height + gap
         heights.push(height)
         y += height
     }
     (heights, y)
+}
+
+/// How many rows `text` wraps onto.
+fn rows_of(mut v: ui.View<Msg>, text: str, font: ui.Font, width: f32) -> u64 {
+    if v.measure_text(text, font) <= width { return 1 }
+    let space = v.measure_text(" ", font)
+    let rows: u64 = 1
+    let x: f32 = 0.0
+    for word in std.text.split_views(text, " ") {
+        let need = v.measure_text(word, font)
+        if x > 0.0 && x + need > width {
+            rows += 1
+            x = 0.0
+        }
+        x += need + space
+    }
+    rows
 }
 
 /// Lyrics that keep the current line in the middle once there is enough above it.
@@ -298,7 +314,8 @@ fn synced(s: State, lines: Vec<LyricLine>, width: f32, view: f32, mut v: ui.View
     let size = s.prefs.lyric_size
     let current = current_line(lines.view_of(), s.position())
     let words: Vec<str> = [l.text.clone() for l in lines]
-    let (heights, tall) = line_heights(mut v, words.view_of(), size, BOLD, 16.0, width)
+    let lyric = leaded(spaced(type(size, BOLD, p.text), -0.2), 1.38)
+    let (heights, tall) = line_heights(mut v, words.view_of(), lyric.font, 16.0, width)
     let (y, middle): (f32, f32) = (24.0, 0.0)
     for i in 0..lines.len() {
         if current is .Some(c) && c == i { middle = y + heights[i] / 2.0 }
@@ -314,7 +331,7 @@ fn synced(s: State, lines: Vec<LyricLine>, width: f32, view: f32, mut v: ui.View
             let sung = if current is .Some(c) { i <= c } else { false }
             let on = v.spring("l${i}", if sung { 1.0 } else { 0.0 }, motion.SETTLE)
             let ink = ui.Color.mix_srgb(p.secondary.with_alpha(0.38), p.text, clamp(on, 0.0, 1.0))
-            let style = v.style(ui.Style { hover_color: .Some(p.text), pad: ui.Insets.zero(), ..type(size, BOLD, ink) })
+            let style = v.style(ui.Style { hover_color: .Some(p.text), pad: ui.Insets.zero(), color: .Some(ink), ..lyric })
             v.col_ix(i, ui.Box { h: .Fixed(heights[i]), pad: ui.Insets { top: 5.0 } }) { mut v =>
                 if lines[i].text.len() > 0 {
                     v.text_box("text", lines[i].text, .Fixed(width), .Fixed(heights[i] - 16.0), style)

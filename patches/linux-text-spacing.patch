@@ -1,0 +1,336 @@
+diff --git c/pkg/ui/linux/shell_linux.c i/pkg/ui/linux/shell_linux.c
+index f79f072..b33759c 100644
+--- c/pkg/ui/linux/shell_linux.c
++++ i/pkg/ui/linux/shell_linux.c
+@@ -2203,11 +2203,11 @@ float blood_ui_measure_text(
+ ) {
+     BORROW_SHELL(s, host);
+     if (!s || !s->gpu || weight > (uint64_t)UINT32_MAX) return 0.0f;
+-    // Font.measure_key() packs feature bits (0x7ff00) above the 8-bit face slot.
++    // Font.measure_key() packs feature bits above the 8-bit face slot.
+     _Static_assert(UI_FACE_SLOTS == 256u, "8-bit face slot mask requires 256 slots");
+     return ui_text_measure(
+         ui_gpu_text(s->gpu), effective_scale(s), text, text_len, size_pt,
+-        (uint32_t)(weight & 255u), family, family_len
++        (uint32_t)weight & (255u | UI_TEXT_SPACING), family, family_len
+     );
+ }
+ uint64_t blood_ui_font_metrics(uint64_t host, float size_pt, uint64_t face, float *out, uint64_t out_cap) {
+diff --git c/pkg/ui/linux/spacing_linux.h i/pkg/ui/linux/spacing_linux.h
+new file mode 100644
+index 0000000..78d43f0
+--- /dev/null
++++ i/pkg/ui/linux/spacing_linux.h
+@@ -0,0 +1,29 @@
++// Letter spacing, for the two places that shape text: text_linux.c draws it, wgpu_linux.c measures it.
++#ifndef SPACING_LINUX_H
++#define SPACING_LINUX_H
++#include <stdint.h>
++#include <hb.h>
++#include "ui_linux.h"
++
++// Font.feature_bits() from bit 8 up, as in Font.measure_key() and Font.run_style(): a sign and how
++// large the spacing is. Answers it as a share of the text's size.
++static inline float ui_spacing_em(uint32_t style) {
++    uint32_t m = (style >> 8u) & 511u;
++    float em = (float)(m > 256u ? 256u + (m - 256u) * 3u : m) / 4096.0f;
++    return (style & 0x40000u) != 0u ? -em : em;
++}
++
++// Letters set apart don't join into ligatures.
++static inline void ui_shape_spaced(hb_font_t *font, hb_buffer_t *buf, float spacing) {
++    static const hb_feature_t apart[2] = {
++        { HB_TAG('l', 'i', 'g', 'a'), 0, HB_FEATURE_GLOBAL_START, HB_FEATURE_GLOBAL_END },
++        { HB_TAG('c', 'l', 'i', 'g'), 0, HB_FEATURE_GLOBAL_START, HB_FEATURE_GLOBAL_END },
++    };
++    hb_shape(font, buf, apart, spacing != 0.0f ? 2u : 0u);
++}
++
++// The space after glyph i: a letter with its marks is one cluster and gets it once.
++static inline float ui_space_after(const hb_glyph_info_t *info, unsigned int count, unsigned int i, float spacing) {
++    return i + 1u == count || info[i + 1u].cluster != info[i].cluster ? spacing : 0.0f;
++}
++#endif
+diff --git c/pkg/ui/linux/text_linux.c i/pkg/ui/linux/text_linux.c
+index 9755819..492d998 100644
+--- c/pkg/ui/linux/text_linux.c
++++ i/pkg/ui/linux/text_linux.c
+@@ -23,6 +23,7 @@ UI_LINUX_DEP_LIB("freetype");
+ #include <hb.h>
+ #include <hb-ft.h>
+ #include "emoji_linux.h"
++#include "spacing_linux.h"
+ 
+ #define FONT_CACHE   96u
+ // The glyph map is open-addressed; GLYPH_BITS sizes it, a power of two.
+@@ -88,13 +89,14 @@ typedef struct {
+     bool     fb, emoji;
+ } Shaped;
+ 
+-// One cached shaped run: keyed by (font_key, fb_key, byte_len, bytes[0..byte_len]).
++// One cached shaped run: keyed by (font_key, fb_key, spacing, byte_len, bytes[0..byte_len]).
+ // `buf` holds a single allocation: `glyph_count` `Shaped` records followed by `byte_len` UTF-8 bytes.
+ typedef struct {
+     uint64_t hash;
+     uint64_t last_use;
+     uint32_t font_key;
+     uint32_t fb_key;
++    float    spacing;
+     uint32_t byte_len;
+     uint32_t glyph_count;
+     float    width_px;
+@@ -130,6 +132,8 @@ struct UiText {
+     ShapeEntry   shapes[SHAPE_CACHE_CAP];
+     // TextRun.size_milli of the run being shaped.
+     uint16_t     run_size;
++    // The letter spacing of the run being shaped, in pixels.
++    float        run_spacing;
+ };
+ 
+ static float srgb_to_lin(uint8_t c) {
+@@ -455,14 +459,17 @@ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t
+     return e;
+ }
+ 
+-static uint64_t hash_shape_key(uint32_t font_key, uint32_t fb_key, const uint8_t *s, uint32_t len) {
++static uint64_t hash_shape_key(uint32_t font_key, uint32_t fb_key, float spacing, const uint8_t *s, uint32_t len) {
++    uint32_t spacing_bits = 0u;
++    memcpy(&spacing_bits, &spacing, sizeof(spacing_bits));
+     uint64_t h = 0xcbf29ce484222325uLL;
+     uint64_t hdr = ((uint64_t)font_key << 32) | (uint64_t)fb_key;
+     for (uint32_t b = 0; b < 8u; b++) {
+         h = (h ^ ((hdr >> (b * 8u)) & 0xFFuLL)) * 0x00000100000001b3uLL;
+     }
+-    for (uint32_t b = 0; b < 4u; b++) {
+-        h = (h ^ (((uint64_t)len >> (b * 8u)) & 0xFFuLL)) * 0x00000100000001b3uLL;
++    uint64_t tail = ((uint64_t)spacing_bits << 32) | (uint64_t)len;
++    for (uint32_t b = 0; b < 8u; b++) {
++        h = (h ^ ((tail >> (b * 8u)) & 0xFFuLL)) * 0x00000100000001b3uLL;
+     }
+     for (uint32_t i = 0; i < len; i++) {
+         h = (h ^ (uint64_t)s[i]) * 0x00000100000001b3uLL;
+@@ -499,7 +506,7 @@ static uint32_t shape_span(UiText *t, SizedFont *f, SizedFont *fb, SizedFont *em
+     int hb_len = len > 0x7FFFFFFFu ? 0x7FFFFFFF : (int)len;
+     hb_buffer_add_utf8(t->buf, (const char *)s, hb_len, from, (int)(to - from));
+     hb_buffer_guess_segment_properties(t->buf);
+-    hb_shape(emoji ? em->hb : f->hb, t->buf, NULL, 0);
++    ui_shape_spaced(emoji ? em->hb : f->hb, t->buf, t->run_spacing);
+     unsigned int count = 0;
+     const hb_glyph_info_t *info = hb_buffer_get_glyph_infos(t->buf, &count);
+     const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(t->buf, &count);
+@@ -526,6 +533,7 @@ static uint32_t shape_span(UiText *t, SizedFont *f, SizedFont *fb, SizedFont *em
+                 g = (Shaped){ .gid = eg, .cluster = g.cluster, .adv = (float)em->ft->glyph->advance.x / 64.0f * em->ratio, .emoji = true };
+             }
+         }
++        g.adv += ui_space_after(info, count, i, t->run_spacing);
+         t->shaped[at + i] = g;
+         w += g.adv;
+     }
+@@ -547,11 +555,11 @@ static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, const uint8_t *s,
+     uint64_t key_hash = 0uLL;
+     ShapeEntry *victim = NULL;
+     if (cacheable) {
+-        key_hash = hash_shape_key(f->key, fb_key, s, len);
++        key_hash = hash_shape_key(f->key, fb_key, t->run_spacing, s, len);
+         ShapeEntry *set = &t->shapes[(key_hash & (SHAPE_CACHE_SETS - 1u)) * SHAPE_CACHE_WAYS];
+         for (uint32_t way = 0; way < SHAPE_CACHE_WAYS; way++) {
+             if (set[way].used && set[way].hash == key_hash && set[way].font_key == f->key &&
+-                set[way].fb_key == fb_key && set[way].byte_len == len &&
++                set[way].fb_key == fb_key && set[way].spacing == t->run_spacing && set[way].byte_len == len &&
+                 memcmp(shape_entry_bytes(&set[way]), s, (size_t)len) == 0) {
+                 set[way].last_use = ++t->clock;
+                 *width_px = set[way].width_px;
+@@ -586,7 +594,7 @@ static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, const uint8_t *s,
+             free(victim->buf);
+             *victim = (ShapeEntry){
+                 .hash = key_hash, .last_use = ++t->clock,
+-                .font_key = f->key, .fb_key = fb_key,
++                .font_key = f->key, .fb_key = fb_key, .spacing = t->run_spacing,
+                 .byte_len = len, .glyph_count = n, .width_px = w,
+                 .buf = raw, .used = true,
+             };
+@@ -606,8 +614,19 @@ typedef struct {
+     uint32_t    cap;
+     // The run's TextRun.shift in pixels and its TextRun.loose: zero for a run at rest.
+     float       shift_x, shift_y, loose, zoom, zoom_y;
++    // Font.line_height in pixels, or zero for the face's own, and whether it is above the first line
++    // and below the last one too.
++    float       pitch;
++    bool        untrimmed;
+ } Emit;
+ 
++// How far down extra space above a line moves it: ui.line_inset, for a line as high as the face's.
++static float line_inset(const Emit *em, float natural, float base) {
++    if (!em->untrimmed || !(natural > 0.0f)) return 0.0f;
++    float extra = em->pitch - natural, ratio = base / natural;
++    return extra * (extra >= 0.0f ? ratio : 1.0f - ratio);
++}
++
+ static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx, float base_px, float dy) {
+     if (em->n >= em->cap || !isfinite(gx) || !isfinite(base_px) || !isfinite(dy)) return;
+     // A picture sits on the nearest whole pixel: only outlines have a raster for each quarter.
+@@ -676,6 +695,10 @@ static void emit_line(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const ui
+     float base = ((tr->align & UI_RUN_TRIM_CAP) != 0u && f->cap_px > 0.0f)
+         ? (tr->rect[1] * sc + (tr->rect[3] * sc + f->cap_px) * 0.5f)
+         : (tr->rect[1] * sc + (tr->rect[3] * sc + f->ascent_px - f->descent_px) * 0.5f);
++    if (em->untrimmed) {
++        float natural = (f->line_px + f->ascent_px - f->descent_px) * 0.5f;
++        base = tr->rect[1] * sc + (tr->rect[3] * sc - em->pitch) * 0.5f + line_inset(em, f->line_px, natural) + natural;
++    }
+     emit_range(t, em, f, fb, shaped, 0, keep, ox, base);
+     if (keep < n && ell) {
+         float pen = ox;
+@@ -689,8 +712,11 @@ static void emit_wrapped(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const
+     float sc = t->scale;
+     float box_x = tr->rect[0] * sc, box_w = tr->rect[2] * sc;
+     float bottom = (tr->rect[1] + tr->rect[3]) * sc;
+-    float pitch = f->line_px;
+-    float base = tr->rect[1] * sc + pitch - f->descent_px;
++    float pitch = em->pitch > 0.0f ? em->pitch : f->line_px;
++    float inset = line_inset(em, f->line_px, f->line_px - f->descent_px);
++    float base = tr->rect[1] * sc + inset + f->line_px - f->descent_px;
++    // How far below its baseline a line's box ends.
++    float below = em->untrimmed ? pitch - inset - (f->line_px - f->descent_px) : f->descent_px;
+     uint32_t lines = 0;
+     uint32_t p0 = 0;
+     while (p0 <= len) {
+@@ -701,7 +727,7 @@ static void emit_wrapped(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const
+         uint32_t n = p1 > p0 ? shape(t, f, fb, s + p0, p1 - p0, &pw, &shaped) : 0u;
+         uint32_t start = 0;
+         do {
+-            if (base + f->descent_px > bottom + 0.5f || lines >= MAX_LINES) return;
++            if (base + below > bottom + 0.5f || lines >= MAX_LINES) return;
+             float w = 0.0f;
+             uint32_t i = start, brk = UINT32_MAX;
+             while (i < n) {
+@@ -800,6 +826,11 @@ uint32_t ui_text_shape_band(
+         // Every text run requires a clip slot; fail closed (drop) when the clip table is full.
+         if (!clips || !clip_count || *clip_count >= clip_cap) continue;
+         t->run_size = tr->size_milli;
++        uint32_t style = 0u;
++        if (banded) memcpy(&style, (const uint8_t *)&tr->clip + sizeof(uint32_t), sizeof(style));
++        t->run_spacing = ui_spacing_em(style) * (float)tr->size_milli / 16.0f * t->scale;
++        em.pitch = (float)((style >> 19u) & 4095u) / 16.0f * t->scale;
++        em.untrimmed = (style & 0x80000000u) != 0u;
+         SizedFont *fb = get_font(t, FALLBACK_SLOT, tr->size_milli);
+         SizedFont *f = get_font(t, tr->face, tr->size_milli);
+         if (!f) continue;
+diff --git c/pkg/ui/linux/ui_linux.h i/pkg/ui/linux/ui_linux.h
+index 90f19c7..c510a97 100644
+--- c/pkg/ui/linux/ui_linux.h
++++ i/pkg/ui/linux/ui_linux.h
+@@ -119,6 +119,8 @@ uint64_t blood_linux_window_display(uint64_t host, UiDisplayMetrics *out, uint64
+ #define UI_FACE_TABULAR_MONO 6u
+ #define UI_FACE_USER         16u
+ #define UI_FACE_SLOTS   256u
++// Letter spacing in Font.measure_key() and Font.run_style(): see spacing_linux.h.
++#define UI_TEXT_SPACING 0x5ff00u
+ // TextRun.align: bits 0..1 horizontal align (0..2), bit 2 trim cap, bit 3 banded (clip lane 1
+ // holds draw band), bits 4..5 backdrop polarity, bit 6 clip-indexed, bit 7 overlay.
+ #ifndef UI_RUN_ON_LIGHT
+diff --git c/pkg/ui/linux/wgpu_linux.c i/pkg/ui/linux/wgpu_linux.c
+index 07d763c..62dcb62 100644
+--- c/pkg/ui/linux/wgpu_linux.c
++++ i/pkg/ui/linux/wgpu_linux.c
+@@ -2144,7 +2144,8 @@ typedef struct {
+     uint32_t px_q4;
+     uint32_t scale_bits;
+     uint16_t size_milli;
+-    uint8_t  face;
++    // The face and its letter spacing, as Font.measure_key() packs them.
++    uint32_t face;
+     uint8_t  len;
+     bool     used;
+     uint8_t  bytes[MEASURE_WIDTH_MAX_BYTES];
+@@ -2158,7 +2159,7 @@ static uint32_t ui_measure_scale_bits(float sc) {
+ 
+ static uint64_t ui_measure_width_hash(
+     uint64_t owner_id, const uint8_t *text, size_t text_len,
+-    uint32_t px_q4, uint32_t scale_bits, uint16_t size_milli, uint8_t face
++    uint32_t px_q4, uint32_t scale_bits, uint16_t size_milli, uint32_t face
+ ) {
+     uint64_t wh = ui_measure_fnv1a(text, text_len);
+     wh = (wh ^ (uint64_t)text_len) * 1099511628211uLL;
+@@ -2186,7 +2187,7 @@ static uint32_t ui_measure_width_slot(uint64_t wh) {
+ 
+ static bool ui_measure_width_matches(
+     const MeasureWidthEntry *we, uint64_t owner_id, uint64_t wh,
+-    uint32_t px_q4, uint32_t scale_bits, uint16_t size_milli, uint8_t face,
++    uint32_t px_q4, uint32_t scale_bits, uint16_t size_milli, uint32_t face,
+     const uint8_t *text, size_t text_len
+ ) {
+     if (text_len > MEASURE_WIDTH_MAX_BYTES || (!text && text_len > 0u)) return false;
+@@ -2199,7 +2200,7 @@ static bool ui_measure_width_matches(
+ 
+ static void ui_measure_width_store(
+     MeasureWidthEntry *we, uint64_t owner_id, uint64_t wh, float width_pt,
+-    uint32_t px_q4, uint32_t scale_bits, uint16_t size_milli, uint8_t face,
++    uint32_t px_q4, uint32_t scale_bits, uint16_t size_milli, uint32_t face,
+     const uint8_t *text, size_t text_len
+ ) {
+     if (text_len > MEASURE_WIDTH_MAX_BYTES || (!text && text_len > 0u)) return;
+@@ -2229,6 +2230,7 @@ UI_LINUX_DEP_LIB("freetype");
+ #include <hb.h>
+ #include <hb-ft.h>
+ #include "emoji_linux.h"
++#include "spacing_linux.h"
+ 
+ #define MEASURE_PATH_CAP  1024u
+ #define MEASURE_FONT_CAP  64u
+@@ -2513,7 +2515,10 @@ float ui_text_measure(
+     uint16_t size_milli = ui_linux_size_milli(size_pt);
+     if (size_milli == 0u) return 0.0f;
+     uint32_t px_q4 = ui_linux_px_q4(size_milli, sc);
+-    uint8_t face = (uint8_t)(weight < UI_FACE_SLOTS ? weight : 0u);
++    uint32_t key = weight;
++    float spacing = ui_spacing_em(key) * (float)size_milli / 16.0f * sc;
++    weight &= 255u;
++    uint8_t face = (uint8_t)weight;
+     bool custom_family = family != NULL && family_len > 0 && family_len < MEASURE_PATH_CAP &&
+                          memchr(family, 0, (size_t)family_len) == NULL;
+ 
+@@ -2530,10 +2535,10 @@ float ui_text_measure(
+         // System faces and unregistered user faces resolve to shared sys_faces entries (id 0);
+         // registered user faces carry a monotonic id on MeasureRegFace that changes on rebind.
+         owner_id = reg ? reg->id : 0uLL;
+-        wh = ui_measure_width_hash(owner_id, text, (size_t)text_len, px_q4, scale_bits, size_milli, face);
++        wh = ui_measure_width_hash(owner_id, text, (size_t)text_len, px_q4, scale_bits, size_milli, key);
+         wslot = ui_measure_width_slot(wh);
+         const MeasureWidthEntry *we = &g_measure.widths[wslot];
+-        if (ui_measure_width_matches(we, owner_id, wh, px_q4, scale_bits, size_milli, face, text, (size_t)text_len)) {
++        if (ui_measure_width_matches(we, owner_id, wh, px_q4, scale_bits, size_milli, key, text, (size_t)text_len)) {
+             float cached = we->width_pt;
+             pthread_mutex_unlock(&g_measure_mu);
+             return cached;
+@@ -2587,11 +2592,12 @@ float ui_text_measure(
+         hb_buffer_clear_contents(g_measure.buf);
+         hb_buffer_add_utf8(g_measure.buf, (const char *)text, (int)text_len, at, (int)(end - at));
+         hb_buffer_guess_segment_properties(g_measure.buf);
+-        hb_shape(emoji ? em->hb : f->hb, g_measure.buf, NULL, 0);
++        ui_shape_spaced(emoji ? em->hb : f->hb, g_measure.buf, spacing);
+         unsigned int count = 0;
+         const hb_glyph_info_t *info = hb_buffer_get_glyph_infos(g_measure.buf, &count);
+         const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(g_measure.buf, &count);
+         for (unsigned int i = 0; i < count; i++) {
++            w_px += (double)ui_space_after(info, count, i, spacing);
+             if (info[i].codepoint == 0u && !emoji) {
+                 uint32_t cp = ui_utf8_scalar_at(text, (uint32_t)text_len, info[i].cluster);
+                 FT_UInt fg = fb && fb->used ? FT_Get_Char_Index(fb->ft, cp) : 0u;
+@@ -2613,7 +2619,7 @@ float ui_text_measure(
+     if (cacheable) {
+         ui_measure_width_store(
+             &g_measure.widths[wslot], owner_id, wh, out_pt,
+-            px_q4, scale_bits, size_milli, face, text, (size_t)text_len
++            px_q4, scale_bits, size_milli, key, text, (size_t)text_len
+         );
+     }
+     pthread_mutex_unlock(&g_measure_mu);
+@@ -2723,7 +2729,7 @@ float ui_text_measure(
+     uint16_t size_milli = ui_linux_size_milli(size_pt);
+     if (size_milli == 0u) return 0.0f;
+     if (size_milli < 96u) size_milli = 96u;
+-    uint8_t face = (uint8_t)(weight < UI_FACE_SLOTS ? weight : 0u);
++    uint8_t face = (uint8_t)(weight & 255u);
+     if (family && family_len == 9u && memcmp(family, "monospace", 9u) == 0) {
+         face = UI_FACE_MONO;
+     }

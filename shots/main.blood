@@ -324,10 +324,6 @@ fn play(out: str, connected: bool, w: f32, h: f32, steps: Vec<Step>) needs { ui.
 }
 
 fn sample_art(assets: str, url: str) -> Option<timbre.Pixels> needs { std.sys.Fs } {
-    if url.starts_with(timbre.SLEEVED) {
-        let art = sample_art(assets, url[timbre.SLEEVED.len()..url.len()])?
-        return .Some(art.sleeve())
-    }
     let name = if url.starts_with(timbre.WIDE) { url[timbre.WIDE.len()..url.len()] } else { url }
     if name.starts_with("sample:") { return timbre.read_cover(timbre.read_file("${assets}/../../shots/covers/${name[7..name.len()]}.jpg").view_of(), timbre.widest(url)) }
     timbre.local_art(assets, url)

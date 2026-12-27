@@ -219,7 +219,7 @@ fn speaker_settings(s: State, mut v: ui.View<Msg>) {
         }
         if phase is .Failed {
             let style = v.style(ui.Style { radius: s.theme.round, bg: .Some(p.bg.mix_srgb(p.danger, 0.1)), border_w: 1.0, border: .Some(p.bg.mix_srgb(p.danger, 0.35)) })
-            v.row("why", ui.Box { pad: ui.Insets.xy(14.0, 11.0), style }) { mut v => v.text_box("text", s.speaker.detail, .Fill, .Hug, v.style(type(13.0, REGULAR, p.text))) }
+            v.row("why", ui.Box { pad: ui.Insets.xy(14.0, 11.0), style }) { mut v => v.text_box("text", s.speaker.detail, .Fill, .Hug, v.style(leaded(type(13.0, REGULAR, p.text), 1.4))) }
         }
         if phase is .Downloading {
             v.row("progress", ui.Box { gap: 12.0, align: .Center }) { mut v =>
@@ -265,10 +265,10 @@ fn pairing_steps(s: State, mut v: ui.View<Msg>) {
         for i in 0..steps.len {
             v.row_ix(i, ui.Box { gap: 12.0, align: .Center }) { mut v =>
                 v.row("n", icon_box(22.0, v.style(ui.Style { corners: .Circle, bg: .Some(p.hover) }))) { mut v => v.text("text", "${i + 1}", v.style(type(11.5, SEMIBOLD, p.text))) }
-                v.text_box("text", steps[i], .Fill, .Hug, v.style(s.plain(13.0)))
+                v.text_box("text", steps[i], .Fill, .Hug, v.style(leaded(s.plain(13.0), 1.45)))
             }
         }
-        v.text_box("hint", "Not in the list? A firewall on this computer may be hiding it.", .Fill, .Hug, v.style(type(12.0, REGULAR, p.muted)))
+        v.text_box("hint", "Not in the list? A firewall on this computer may be hiding it.", .Fill, .Hug, v.style(leaded(type(12.0, REGULAR, p.muted), 1.4)))
     }
 }
 

@@ -13,7 +13,17 @@ fn type(size: f32, face: u8, color: ui.Color) -> ui.Style {
 }
 
 fn State.plain(s: State, size: f32) -> ui.Style { type(size, REGULAR, s.theme.secondary) }
-fn State.strong(s: State, size: f32) -> ui.Style { type(size, BOLD, s.theme.text) }
+fn State.strong(s: State, size: f32) -> ui.Style { title(size, s.theme.text) }
+
+/// Bold text. The larger it is, the closer its letters are, as in the Go app.
+fn title(size: f32, color: ui.Color) -> ui.Style { spaced(type(size, BOLD, color), if size < 16.0 { 0.0 } else { (10.5 - size) * 0.031 }) }
+
+fn spaced(style: ui.Style, by: f32) -> ui.Style { ui.Style { font: ui.Font { letter_spacing: by, ..style.font }, ..style } }
+
+/// Text whose lines are `height` times its size apart.
+fn leaded(style: ui.Style, height: f32) -> ui.Style {
+    ui.Style { font: ui.Font { line_height: style.font.size_pt * height, trim_line_height: false, ..style.font }, ..style }
+}
 
 /// One line of text that takes the room there is and ends in an ellipsis when it needs more.
 fn line(mut v: ui.View<Msg>, key: str, text: str, style: ui.Style) {

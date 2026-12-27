@@ -608,13 +608,13 @@ fn device_menu(s: State, mut v: ui.View<Msg>) {
                 border: .Some(if lossless { p.bg.mix_srgb(p.accent, 0.4) } else { p.track })
             })
             v.row("quality", ui.Box { w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style }) { mut v =>
-                v.text("text", s.now.quality, v.style(type(10.5, SEMIBOLD, if lossless { p.accent } else { p.secondary })))
+                v.text("text", s.now.quality, v.style(spaced(type(10.5, SEMIBOLD, if lossless { p.accent } else { p.secondary }), 0.4)))
             }
         }
     }
     if s.guest() {
         v.row("none", ui.Box { pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-            v.text_box("text", "Connect Spotify to play on this computer, your phone or speakers.", .Fill, .Fixed(38.0), v.style(s.plain(12.5)))
+            v.text_box("text", "Connect Spotify to play on this computer, your phone or speakers.", .Fill, .Fixed(38.0), v.style(leaded(s.plain(12.5), 1.45)))
         }
         return
     }

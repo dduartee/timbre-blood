@@ -71,7 +71,7 @@ fn episode_row(s: State, mut v: ui.View<Msg>, i: u64, t: Track, of: Rows, turn: 
                 if t.explicit { explicit_mark(s, mut v) }
                 line(mut v, "text", t.facts(!(of is .Open) || (if s.open_card() is .Some(c) { c.kind is .Episodes } else { false })), type(12.0, REGULAR, p.muted))
             }
-            if t.about.len() > 0 { v.text_box("about", snippet(t.about, (room / 3.1).to_u64()), .Fill, .Fixed(34.0), v.style(s.plain(12.5))) }
+            if t.about.len() > 0 { v.text_box("about", snippet(t.about, (room / 3.1).to_u64()), .Fill, .Fixed(37.0), v.style(leaded(s.plain(12.5), 1.48))) }
         }
         v.row("actions", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
             heart(s, mut v, t, 32.0)
@@ -111,7 +111,7 @@ fn show_side(s: State, card: Card, mut v: ui.View<Msg>) {
         wide_picture(s, mut v, "art", card.cover, "podcasts", width, width, 0.5, ui.Style { radius: s.theme.round, shadow_blur: 32.0, shadow_dy: 12.0, shadow_alpha: 0.4 })
         if card.about.len() > 0 {
             heading(s, mut v, "title", "About", 16.0)
-            v.text_box("about", card.about, .Fill, .Hug, v.style(s.plain(13.0)))
+            v.text_box("about", card.about, .Fill, .Hug, v.style(leaded(s.plain(13.0), 1.6)))
         }
     }
 }
@@ -162,7 +162,7 @@ fn episode_page(s: State, t: Track, mut v: ui.View<Msg>) {
                     icon_button(s, mut v, "Copy link", "copy", .Secondary, 34.0, 18.0, .CopyLink(t.clone()))
                 }
                 heading(s, mut v, "what", "About this episode", 16.0)
-                v.text_box("words", if t.about.len() > 0 { t.about } else { "This episode has no description." }, .Fill, .Hug, v.style(s.plain(13.5)))
+                v.text_box("words", if t.about.len() > 0 { t.about } else { "This episode has no description." }, .Fill, .Hug, v.style(leaded(s.plain(13.5), 1.7)))
             }
             if s.has_side() {
                 wide_picture(
