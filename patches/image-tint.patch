@@ -1,8 +1,8 @@
-diff --git i/pkg/ui/gpu/abi.blood w/pkg/ui/gpu/abi.blood
-index 363ce94..8df70af 100644
---- i/pkg/ui/gpu/abi.blood
-+++ w/pkg/ui/gpu/abi.blood
-@@ -1149,6 +1149,13 @@ pub fn image_inst(rect: ui.Rect, clip: ui.Rect, image: ui.ImageId, flags: u32, a
+diff --git a/pkg/ui/gpu/abi.blood b/pkg/ui/gpu/abi.blood
+index ca65241..19831d6 100644
+--- a/pkg/ui/gpu/abi.blood
++++ b/pkg/ui/gpu/abi.blood
+@@ -1181,6 +1181,13 @@ pub fn image_inst(rect: ui.Rect, clip: ui.Rect, image: ui.ImageId, flags: u32, a
      }
  }
  
@@ -16,12 +16,12 @@ index 363ce94..8df70af 100644
  /// Routes `im`'s clip through `FrameBuffers.clips[clip_ix]` (supporting rounded corners).
  /// `NO_CLIP` clears the index bit and leaves `im.clip` inline; out-of-range indices fail closed.
  @budget(max_heap_allocs: 0)
-diff --git i/pkg/ui/gpu/encode.blood w/pkg/ui/gpu/encode.blood
-index f0a0346..0b5f1cf 100644
---- i/pkg/ui/gpu/encode.blood
-+++ w/pkg/ui/gpu/encode.blood
-@@ -861,7 +861,7 @@ priv fn emit_images_before(decl: ui.engine.Decl, shown: ui.engine.Shown, limit_n
-                 }
+diff --git a/pkg/ui/gpu/encode.blood b/pkg/ui/gpu/encode.blood
+index 53ebc4f..6a99fbf 100644
+--- a/pkg/ui/gpu/encode.blood
++++ b/pkg/ui/gpu/encode.blood
+@@ -856,7 +856,7 @@ priv fn emit_images_before(decl: ui.engine.Decl, shown: ui.engine.Shown, limit_n
+                 if ui.trace_active(trace) { ui.trace_img(mut trace, idx, band) }
                  let flags: u32 = (if overlay { ui.engine.QUAD_OVERLAY } else { 0u32 })
                      | (band << ui.engine.IMAGE_DRAW_BAND_SHIFT)
 -                let inst = ui.engine.image_inst(at, clip, im.image, flags, alpha)
@@ -29,11 +29,11 @@ index f0a0346..0b5f1cf 100644
                  fb.images.push(apply_image_clip(inst, clip, shown.clip_radii_at(node), mut fb))
              }
          }
-diff --git i/pkg/ui/slab/slab.blood w/pkg/ui/slab/slab.blood
-index dc7d10a..41ce080 100644
---- i/pkg/ui/slab/slab.blood
-+++ w/pkg/ui/slab/slab.blood
-@@ -905,9 +905,9 @@ pub struct Decl {
+diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
+index 7b8f3a8..92c5483 100644
+--- a/pkg/ui/slab/slab.blood
++++ b/pkg/ui/slab/slab.blood
+@@ -1009,9 +1009,9 @@ pub struct Decl {
      owner_gen: Vec<u64>
  }
  
@@ -45,11 +45,11 @@ index dc7d10a..41ce080 100644
  
  /// Node `node` carries shared tag `tag`: the node that takes the tag next grows out of its rect.
  @derive(Eq, Copy)
-diff --git i/pkg/ui/view.blood w/pkg/ui/view.blood
-index 59de170..106d0ce 100644
---- i/pkg/ui/view.blood
-+++ w/pkg/ui/view.blood
-@@ -2617,7 +2617,13 @@ pub fn View.image<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, image: ui.I
+diff --git a/pkg/ui/view.blood b/pkg/ui/view.blood
+index 03c2644..e23a15c 100644
+--- a/pkg/ui/view.blood
++++ b/pkg/ui/view.blood
+@@ -2939,7 +2939,13 @@ pub fn View.image<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, image: ui.I
  /// Like `View.image`, attaching `style` upfront.
  pub fn View.image_styled<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, image: ui.ImageId, style: ui.StyleId) {
      let node = put_styled(mut v, key, ui.engine.Kind.Spacer, ui.Sizing.Fixed { pt: size.w }, ui.Sizing.Fixed { pt: size.h }, 0.0, Option<u32>.None, "", style)

@@ -6,8 +6,11 @@ Package {
         Dep { name: "ui", allow_ffi: true }
         Dep { name: "ui.app", allow_ffi: true }
         Dep { name: "ui.tokens" }
+        Dep { name: "color" }
         Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http.tls", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "image" }
+        Dep { name: "motion" }
         Dep { name: "svg" }
         Dep { name: "tar" }
         Dep { name: "toml" }

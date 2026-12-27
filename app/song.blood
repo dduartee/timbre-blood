@@ -13,7 +13,7 @@ fn song_page(s: State, mut v: ui.View<Msg>) {
         return
     }
     let art = clamp(s.inner() * 0.31, 236.0, 328.0)
-    let open = clamp(v.spring("hero", if s.docked { 0.0 } else { 1.0 }, ui.motion.SETTLE), 0.0, 1.0)
+    let open = clamp(v.spring("hero", if s.docked { 0.0 } else { 1.0 }, motion.SETTLE), 0.0, 1.0)
     let top = (art + 48.0) * open
     v.stack("song", ui.Box { h: .Fill }) { mut v =>
         if top > 1.0 {
@@ -130,7 +130,7 @@ fn performer(s: State, mut v: ui.View<Msg>, i: u64, a: Ref, width: f32) {
 /// `tall` is how high what `draw` draws is.
 fn pane(s: State, key: str, tall: f32, view: f32, mut v: ui.View<Msg>, draw: |mut ui.View<Msg>| -> ()) {
     let most = std.num.max<f32>(tall - view, 0.0)
-    let offset = v.spring(key, clamp(s.pane, 0.0, most), ui.motion.SNAP)
+    let offset = v.spring(key, clamp(s.pane, 0.0, most), motion.SNAP)
     v.list(key, ui.Box { h: .Fill, pad: ui.Insets.xy(INSET, 0.0) }, ui.ListAt { first: 0, end: 1, anchor: 0, top: 0.0 - offset, sticky: .None, count: 1 }) { mut v =>
         v.col("all", ui.Box { h: .Fixed(tall) }) { mut v => draw(mut v) }
     }
@@ -268,7 +268,7 @@ fn plain_lyrics(s: State, lines: Vec<str>, width: f32, view: f32, mut v: ui.View
     let size = s.prefs.lyric_size
     let (heights, tall) = line_heights(mut v, lines.view_of(), size, MEDIUM, 6.0, width)
     let most = std.num.max<f32>(tall + 92.0 - view, 0.0)
-    let offset = v.spring("plain-at", clamp(s.pane, 0.0, most), ui.motion.SNAP)
+    let offset = v.spring("plain-at", clamp(s.pane, 0.0, most), motion.SNAP)
     v.list("plain", ui.Box { h: .Fill }, ui.ListAt { first: 0, end: lines.len() + 1, anchor: 0, top: 0.0 - offset, sticky: .None, count: lines.len() + 1 }) { mut v =>
         v.row("title", ui.Box { h: .Fixed(52.0), pad: ui.Insets { top: 24.0 } }) { mut v => line(mut v, "text", "Unsynced lyrics", type(12.5, MEDIUM, p.muted)) }
         for i in 0..lines.len() {
@@ -306,13 +306,13 @@ fn synced(s: State, lines: Vec<LyricLine>, width: f32, view: f32, mut v: ui.View
     }
     let follow = if s.prefs.unsynced { 0.0 } else { std.num.max<f32>(middle - view / 2.0, 0.0) }
     let most = std.num.max<f32>(24.0 + tall - view / 2.0, 0.0)
-    let offset = v.spring("offset", clamp(follow + s.nudged(), 0.0, most), ui.motion.GLIDE)
+    let offset = v.spring("offset", clamp(follow + s.nudged(), 0.0, most), motion.GLIDE)
     let at = ui.ListAt { first: 0, end: lines.len() + 1, anchor: 0, top: 0.0 - offset, sticky: .None, count: lines.len() + 1 }
     v.list("lines", ui.Box { h: .Fill }, at) { mut v =>
         v.spacer("above", .Fill, .Fixed(24.0))
         for i in 0..lines.len() {
             let sung = if current is .Some(c) { i <= c } else { false }
-            let on = v.spring("l${i}", if sung { 1.0 } else { 0.0 }, ui.motion.SETTLE)
+            let on = v.spring("l${i}", if sung { 1.0 } else { 0.0 }, motion.SETTLE)
             let ink = ui.Color.mix_srgb(p.secondary.with_alpha(0.38), p.text, clamp(on, 0.0, 1.0))
             let style = v.style(ui.Style { hover_color: .Some(p.text), pad: ui.Insets.zero(), ..type(size, BOLD, ink) })
             v.col_ix(i, ui.Box { h: .Fixed(heights[i]), pad: ui.Insets { top: 5.0 } }) { mut v =>

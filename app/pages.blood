@@ -142,7 +142,7 @@ fn tab_bar(s: State, mut v: ui.View<Msg>, names: [(str, u64)], gap: f32, send: |
         widths.push(width)
         at += width + gap
     }
-    let (x, w) = (v.spring("tab-x", x, ui.motion.SNAP), v.spring("tab-w", w, ui.motion.SNAP))
+    let (x, w) = (v.spring("tab-x", x, motion.SNAP), v.spring("tab-w", w, motion.SNAP))
     v.stack("bar", ui.Box { h: .Fixed(45.0) }) { mut v =>
         v.row("names", ui.Box { h: .Fill, gap }) { mut v =>
             for i in 0..names.len {
@@ -203,7 +203,7 @@ fn tool_face(s: State, mut v: ui.View<Msg>, glyph: str, label: str, on: bool) {
 // The list that scrolls by itself, so that only the rows on screen are drawn
 
 /// Where the list has scrolled to, on its way to where it was asked to go.
-fn State.scroll_offset(s: State, mut v: ui.View<Msg>) -> f32 { v.spring("scroll${s.visit}", s.scroll, if s.smooth { ui.motion.SNAP } else { ui.motion.INSTANT }) }
+fn State.scroll_offset(s: State, mut v: ui.View<Msg>) -> f32 { v.spring("scroll${s.visit}", s.scroll, if s.smooth { motion.SNAP } else { motion.INSTANT }) }
 
 /// What is before the first row as row 0, and then only the rows on screen. Once rows are left out,
 /// row 0 is off screen and only its height matters.

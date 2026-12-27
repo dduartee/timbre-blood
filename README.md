@@ -47,7 +47,7 @@ Other distributions have the same packages under similar names, some with `-dev`
 In a copy of this repository:
 
 ```sh
-scripts/setup      # fetches Blood 0.0.19, its source and wgpu, about 300 MB
+scripts/setup      # fetches Blood 0.0.25, its source and wgpu, about 300 MB
 scripts/install    # builds the app and adds "Timbre Blood" to your launcher
 ```
 
@@ -106,8 +106,6 @@ bin/shots /tmp/shots              # without an account; add `connected`, `playin
 - GPU memory is taken in blocks of 64 and then 128 MB, so covers are kept only for what is near the screen (`State.ask_covers`), at 320 pixels unless they are shown large.
 - The language server loads every package in `workspace.blood`, so only those the app needs are listed. Add a Blood package there before using it.
 - There is no D-Bus package, tray or media key support, so `app/bus.blood` speaks D-Bus itself and `app/desktop.blood` builds the rest on it.
-- The HTTP client refuses a reply whose `Connection` header names `Transfer-Encoding`, as Deezer's do; `patches/` lets it through.
 - Colour emoji are left out of text on Linux, showing as empty boxes; `patches/` draws them from the system's emoji font.
-- The Linux window never sets the mouse cursor, so the last app's stays, and keeps things highlighted after the mouse leaves; `patches/` fixes both on Wayland, and `cursor_at` in `app/view.blood` picks the cursor.
+- The window shows an arrow unless told otherwise, so `cursor_at` in `app/view.blood` picks the cursor.
 - `inherit_hover` follows the nearest thing that can be clicked, so what is inside a button that appears on hover has no hover style of its own.
-- `patches/` adds right and middle clicks, which the Linux window did not pass on, and keeps a window's title when it is hidden and shown again.

@@ -4,8 +4,8 @@ namespace timbre
 
 /// Close enough to the pointer to look tied to it, while still knowing how fast it goes, so that
 /// the row that is let go of carries on at that speed.
-const FOLLOW: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.01, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.01, bounce: 0.0 } }
-const LAND: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.32, bounce: 0.12 }, exit: ui.motion.Spring { duration: 0.32, bounce: 0.12 } }
+const FOLLOW: motion.Token = motion.Token { enter: motion.Spring { duration: 0.01, bounce: 0.0 }, exit: motion.Spring { duration: 0.01, bounce: 0.0 } }
+const LAND: motion.Token = motion.Token { enter: motion.Spring { duration: 0.32, bounce: 0.12 }, exit: motion.Spring { duration: 0.32, bounce: 0.12 } }
 /// How long a row that was let go of takes to land.
 pub const LANDING_NS: u64 = 500_000_000
 
@@ -30,11 +30,11 @@ fn reorder(s: State, mut v: ui.View<Msg>, of: Dragged, keys: [str], heights: [f3
         }
     }
     v.stack("list", ui.Box { h: .Fixed(total + 2.0 * slack) }) { mut v =>
-        let lift = clamp(v.spring("lift", if drag is .Some(_) { 1.0 } else { 0.0 }, ui.motion.SETTLE), 0.0, 1.0)
+        let lift = clamp(v.spring("lift", if drag is .Some(_) { 1.0 } else { 0.0 }, motion.SETTLE), 0.0, 1.0)
         if held is .Some(at) {
             let to = if drag is .Some(d) { d.to } else { at }
             let top = if to > at { tops[to] + heights[to] - heights[at] } else { tops[to] }
-            let y = v.spring("slot", top, ui.motion.SETTLE)
+            let y = v.spring("slot", top, motion.SETTLE)
             let style = v.style(ui.Style {
                 radius: s.theme.round, bg: .Some(p.accent.with_alpha(0.03)), border_w: 1.0, border: .Some(p.accent.with_alpha(0.35)), opacity: lift
             })
@@ -47,7 +47,7 @@ fn reorder(s: State, mut v: ui.View<Msg>, of: Dragged, keys: [str], heights: [f3
         if held is .Some(at) { order.push(at) }
         for i in order {
             let y = if held is .Some(at) {
-                if i != at { v.spring("y${keys[i]}", tops[i] + aside(drag, i, heights[at]), ui.motion.SETTLE) }
+                if i != at { v.spring("y${keys[i]}", tops[i] + aside(drag, i, heights[at]), motion.SETTLE) }
                 else if drag is .Some(d) { v.spring("y${keys[i]}", give(tops[i] + d.dy, total - heights[i], slack), FOLLOW) }
                 else { v.spring("y${keys[i]}", tops[i], LAND) }
             } else { tops[i] }

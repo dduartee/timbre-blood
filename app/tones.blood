@@ -69,10 +69,43 @@ fn leading(seen: [Lab], power: f32) -> Lab {
 
 fn Lab.chroma(c: Lab) -> f32 { std.f32.hypot(c.a, c.b) }
 
-/// The hue of `c` at another lightness and chroma, as close as a screen gets.
+/// The hue of `c` at another lightness and chroma, as close as a screen gets: what it can't show is
+/// made greyer, never another hue.
 fn Lab.shade(c: Lab, l: f32, chroma: f32) -> u32 {
-    let degrees = std.f32.atan2(c.b, c.a) * 180.0 / std.f32.PI
-    try { ui.tokens.oklch_to_srgba8(l.to_f64(), chroma.to_f64(), degrees.to_f64(), 1.0)? >> 8 } catch { _ => 0 }
+    let hue = std.f64.atan2(c.b.to_f64(), c.a.to_f64())
+    let (sin, cos) = std.f64.sin_cos(hue)
+    let (light, full) = (l.to_f64(), chroma.to_f64())
+    let shown = linear(light, full * cos, full * sin)
+    if !shown.fits() {
+        let low: f64 = 0.0
+        let high = full
+        shown = linear(light, 0.0, 0.0)
+        for _ in 0..24 {
+            let mid = (low + high) / 2.0
+            let tried = linear(light, mid * cos, mid * sin)
+            if tried.fits() { low = mid; shown = tried } else { high = mid }
+        }
+    }
+    (color.to_srgb_u8_f64(shown.r).to_u32() << 16) | (color.to_srgb_u8_f64(shown.g).to_u32() << 8) | color.to_srgb_u8_f64(shown.b).to_u32()
+}
+
+/// Linear red, green and blue. A screen can show it when each is 0 to 1.
+@derive(Copy) struct Linear { r: f64, g: f64, b: f64 }
+
+fn linear(light: f64, a: f64, b: f64) -> Linear {
+    let l = light + 0.3963377774 * a + 0.2158037573 * b
+    let m = light - 0.1055613458 * a - 0.0638541728 * b
+    let s = light - 0.0894841775 * a - 1.2914855480 * b
+    let (l3, m3, s3) = (l * l * l, m * m * m, s * s * s)
+    Linear {
+        r: 4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3,
+        g: -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3,
+        b: -0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3,
+    }
+}
+
+fn Linear.fits(c: Linear) -> bool {
+    c.r >= 0.0 && c.r <= 1.0 && c.g >= 0.0 && c.g <= 1.0 && c.b >= 0.0 && c.b <= 1.0
 }
 
 fn lab(c: ui.Color) -> Lab {

@@ -180,7 +180,7 @@ fn slider(s: State, mut v: ui.View<Msg>, key: str, label: str, width: f32, ratio
     let p = s.theme
     let level = clamp(ratio, 0.0, 1.0) * width
     let hot = held || v.hover_within(v.scope_id().child(key))
-    let knob = v.spring(key, if hot && !accent { 12.0 } else if accent { 10.0 } else { 9.0 }, ui.motion.SNAP)
+    let knob = v.spring(key, if hot && !accent { 12.0 } else if accent { 10.0 } else { 9.0 }, motion.SNAP)
     let ink = if hot || accent { p.accent } else { p.text }
     v.stack(key, ui.Box { w: .Fixed(width), h: .Fixed(20.0) }) { mut v =>
         v.col("track", ui.Box { h: .Fill, justify: .Center }) { mut v =>
@@ -533,7 +533,7 @@ fn deck(s: State, mut v: ui.View<Msg>, side: f32, on: bool) {
 /// `hot`, and stays while it plays.
 fn cover_play(s: State, mut v: ui.View<Msg>, hot: bool, playing: bool, move msg: Msg) {
     let p = s.theme
-    let up = clamp(v.spring("up", if hot || playing { 1.0 } else { 0.0 }, ui.motion.SNAP), 0.0, 1.0)
+    let up = clamp(v.spring("up", if hot || playing { 1.0 } else { 0.0 }, motion.SNAP), 0.0, 1.0)
     v.col("corner", ui.Box { h: .Fill, justify: .End, align: .End, pad: ui.Insets { right: 8.0, bottom: 8.0 * up } }) { mut v =>
         let style = v.style(ui.Style {
             corners: .Circle, bg: .Some(p.accent), hover_bg: .Some(p.accent_hover), opacity: up, shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.4
