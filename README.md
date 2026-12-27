@@ -26,7 +26,7 @@ The picture at the top is Spotify Dark. The others are:
 |---|---|
 | ![The library in the Omarchy theme](docs/omarchy.webp) | ![The library in the Album Art theme](docs/album-art.webp) |
 | **Midnight** | **Daylight** |
-| ![The library in the Midnight theme](docs/midnight.webp) | ![Settings in the Daylight theme](docs/daylight.webp) |
+| ![The library in the Midnight theme](docs/midnight.webp) | ![The library in the Daylight theme](docs/daylight.webp) |
 
 ## What you need
 
