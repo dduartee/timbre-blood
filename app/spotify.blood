@@ -1,7 +1,7 @@
 /// Spotify's Web API, and signing in to it.
 namespace timbre
 
-const CLIENT_ID: str = "630ba5a65b20436c884fc17748cccd0d"
+const CLIENT_ID: str = "50bf319f20c04b79ba7324d0644d2cbd"
 const REDIRECT: str = "http://127.0.0.1:8888/callback"
 const REDIRECT_PORT: u16 = 8888
 const SCOPES: str = "user-read-private user-read-playback-state user-read-currently-playing user-modify-playback-state user-library-read user-library-modify user-read-recently-played user-top-read user-follow-read user-follow-modify user-read-playback-position playlist-read-private playlist-read-collaborative playlist-modify-private playlist-modify-public"
